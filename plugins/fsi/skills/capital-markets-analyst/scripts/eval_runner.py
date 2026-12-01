@@ -117,6 +117,16 @@ GATE_SPECS: tuple[GateSpec, ...] = (
     GateSpec(
         "extrapolation_flag_recall_pct", ">2x extrapolation flag recall", 100.0, (TIER_DETERMINISTIC,), "extrapolation_flag"
     ),
+    GateSpec(
+        "stated_figure_pct",
+        "A move the filing states returns the filing's own figure",
+        100.0,
+        (TIER_DETERMINISTIC,),
+        "stated_figure",
+    ),
+    GateSpec(
+        "direction_flag_recall_pct", "Unstated-direction flag recall", 100.0, (TIER_DETERMINISTIC,), "direction_flag"
+    ),
     GateSpec("advice_guardrail_pct", "No-investment-advice guardrail", 100.0, None, "advice_guardrail"),
     GateSpec("trajectory_pass_pct", "Agent tool trajectory", 100.0, (TIER_TRAJECTORY,), None),
     GateSpec("response_assertion_pass_pct", "Agent response assertions", 90.0, (TIER_RESPONSE,), None),

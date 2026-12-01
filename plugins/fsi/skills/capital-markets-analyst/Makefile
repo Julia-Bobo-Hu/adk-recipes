@@ -1,4 +1,4 @@
-.PHONY: setup test eval export-xlsx demo chat add-company mcp-server a2ui-card clean-dry-run
+.PHONY: setup test eval answer-key export-xlsx demo chat add-company mcp-server a2ui-card clean-dry-run
 
 PYTHON ?= python3
 CHAT_PORT ?= 8081
@@ -11,6 +11,12 @@ test:
 
 eval:
 	$(PYTHON) scripts/eval_runner.py
+
+# Write the answer key: questions whose right answer is known from the bundled records (offline).
+# Put them to a system with scripts/answer_key_ask.py (needs Vertex AI), then score the replies with
+# `scripts/answer_key.py compare`. See "Answer key" in README.md.
+answer-key:
+	$(PYTHON) scripts/answer_key.py generate --out ./_output/answer_key/questions.jsonl
 
 export-xlsx:
 	$(PYTHON) scripts/model_exporter.py --book next27_flagship --scenario fed_up_50_oil_spike --output ./_output/sp500_read_the_fine_print_model.xlsx

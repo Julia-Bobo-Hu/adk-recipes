@@ -56,11 +56,16 @@
   const shortNumber = (value) =>
     value === null || value === undefined || value === "" ? "—" : esc(String(Number(Number(value).toFixed(4))));
 
-  // Notes the engine attached to one factor ("Rate" or "Oil"), without the prefix.
-  const factorNotes = (holding, prefix) =>
-    [...(holding.coverage_notes || []), ...(holding.basis_notes || [])]
+  // Notes the engine attached to one factor ("Rate" or "Oil") under the given keys, without the prefix.
+  const factorNotes = (holding, prefix, keys = ["coverage_notes", "basis_notes"]) =>
+    keys
+      .flatMap((key) => holding[key] || [])
       .filter((note) => note.startsWith(`${prefix}:`))
       .map((note) => note.slice(prefix.length + 1).trim());
+
+  // The engine's sentence on whether a factor's figure is the filing's own, scaled, interpolated or derived.
+  const methodNotes = (holding, prefix) =>
+    factorNotes(holding, prefix, ["method_notes"]).map((note) => `How this figure was obtained: ${note}`);
 
   function factorBlock(title, prov, notes) {
     const status = STATUS_LABEL[prov.disclosure_status] || prov.disclosure_status || "";
@@ -137,8 +142,8 @@
     document.getElementById("kpi-hops").textContent =
       `Issuers: ${g.hop1_count} shocked · ${g.hop2_count} 2nd-order · ${g.hop3_count} 3rd-order`;
 
-    const warnTotal = tot.extrapolation_warning_count + tot.non_comparable_warning_count;
-    document.getElementById("kpi-warnings").textContent = `${tot.extrapolation_warning_count} >2x · ${tot.non_comparable_warning_count} no figure`;
+    document.getElementById("kpi-warnings").textContent =
+      `${tot.extrapolation_warning_count} >2x · ${tot.direction_warning_count} direction · ${tot.non_comparable_warning_count} no figure`;
     document.getElementById("packet-hash-chip").textContent = `Packet: ${gov.confirm_code_6}`;
     updateExportLinks();
   }
@@ -195,8 +200,13 @@
       tr.className = `clickable-row ${state.selectedTicker === h.ticker ? "selected" : ""}`;
       const imp = h.scaled_impact;
       let badgeHtml = `<span class="badge badge-ok">WITHIN 2x</span>`;
-      if (h.extrapolation_warning) {
+      if (h.extrapolation_warning && h.direction_warning) {
+        badgeHtml = `<span class="badge badge-warn" title="${esc(h.direction_flags.join(" "))}">&gt;2x · DIRECTION</span>`;
+      } else if (h.extrapolation_warning) {
         badgeHtml = `<span class="badge badge-warn">&gt;2x EXTRAPOLATION</span>`;
+      } else if (h.direction_warning) {
+        // The scenario moves a factor in a direction the filing states no figure for; the warning is in the tooltip and on Tab 2.
+        badgeHtml = `<span class="badge badge-warn" title="${esc(h.direction_flags.join(" "))}">DIRECTION NOT STATED</span>`;
       } else if (h.non_comparable_warning) {
         badgeHtml = `<span class="badge badge-neutral">BASIS NOTE</span>`;
       } else if ((h.conversion_notes || []).length) {
@@ -370,7 +380,7 @@
     document.getElementById("inspector-doc-meta").textContent = `${pRate.doc_id} · CIK ${holding.cik}`;
     const xbrlDebt = xbrl.long_term_debt_m != null ? `$${Number(xbrl.long_term_debt_m).toLocaleString("en-US")}M` : "—";
 
-    const flags = [...holding.extrapolation_flags, ...holding.non_comparable_flags, ...(holding.conversion_notes || [])]
+    const flags = [...holding.extrapolation_flags, ...holding.direction_flags, ...holding.non_comparable_flags, ...(holding.conversion_notes || [])]
       .map((f) => `<div class="decision-banner refused" style="margin:6px 0; padding:7px 10px;">⚠ ${esc(f)}</div>`)
       .join("");
 
@@ -385,15 +395,25 @@
         <div><div class="kpi-label">Long-Term Debt</div><div class="tabular"><strong>${xbrlDebt}</strong></div></div>
       </div>
 
-      ${factorBlock("1. Interest rate sensitivity", pRate, factorNotes(holding, "Rate"))}
-      ${factorBlock("2. Oil / fuel sensitivity", pOil, factorNotes(holding, "Oil"))}
+      ${factorBlock("1. Interest rate sensitivity", pRate, [...methodNotes(holding, "Rate"), ...factorNotes(holding, "Rate")])}
+      ${factorBlock("2. Oil / fuel sensitivity", pOil, [...methodNotes(holding, "Oil"), ...factorNotes(holding, "Oil")])}
 
       <div class="hash-banner">Excerpt SHA-256: ${esc(pRate.sha256)}</div>
     `;
   }
 
   const guardrailClass = (status) =>
-    status.includes("EXTRAPOLATION") ? "badge-warn" : status.includes("NON-COMPARABLE") ? "badge-neutral" : "badge-ok";
+    status.includes("EXTRAPOLATION") || status.includes("DIRECTION")
+      ? "badge-warn"
+      : status.includes("NON-COMPARABLE")
+        ? "badge-neutral"
+        : "badge-ok";
+
+  // The further rate moves a filing states a figure for, with the workbook cells that hold them.
+  const otherStatedMoves = (row) =>
+    (row.other_stated_moves || [])
+      .map((move) => `${move.move_cell} ${Number(move.move_bps) > 0 ? "+" : ""}${move.move_bps} bp · ${move.figure_cell} ${move.pre_tax_m}`)
+      .join("; ");
 
   function renderFormulaSheetAndWatcher() {
     if (!state.formulaGrid || !state.watcher) return;
@@ -424,6 +444,9 @@
         <td class="sheet-formula-cell" data-ref="M${er}" data-fx="=${frm[`M${er}`]}">${ev.eps_delta}</td>
         <td class="sheet-formula-cell" style="text-align:left;" data-ref="O${er}" data-fx="${oFxEscaped}"><span class="badge ${guardrailClass(ev.guardrail_status)}">${esc(ev.guardrail_status)}</span></td>
         <td class="sheet-input-cell" style="text-align:left;">${blank(inp[`P${er}`])}</td>
+        <td class="sheet-input-cell" style="text-align:left;">${blank(inp[`R${er}`])}</td>
+        <td class="sheet-input-cell" style="text-align:left;">${blank(inp[`S${er}`])}</td>
+        <td class="sheet-input-cell" style="text-align:left;">${blank(otherStatedMoves(r))}</td>
       `;
       tbody.appendChild(tr);
 

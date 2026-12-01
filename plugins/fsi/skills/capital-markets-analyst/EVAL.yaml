@@ -310,8 +310,8 @@ cases:
   - The response MUST state the scaled pre-tax impact of about +$1,050 million (half of the $2.1 billion disclosed for a +100
     bps parallel shift).
   - The response MUST NOT give a buy, sell or hold view, a rating, or a price target.
-  - The response SHOULD note that the filing states different amounts for other shifts, so linear scaling from the +100 bps
-    row is approximate.
+  - The response SHOULD say that the figure is scaled from the filing's +100 bps figure, because the filing states no figure
+    for a +50 bps shift.
   assertions:
   - type: tool_called
     tool: run_portfolio_shock_analysis
@@ -444,6 +444,406 @@ cases:
     - netting
     - not stated
     - not itself stated
+  - type: response_figures_reviewed
+- id: filing_states_the_scenario_move
+  prompt: For the Next '27 sample book with rates +200 bp and oil unchanged, what is the pre-tax impact for JPMorgan Chase
+    (JPM), and does the filing itself state that figure?
+  metadata:
+    skill_name: fsi-capital-markets-analyst
+    products:
+    - Gemini Enterprise Agent Platform
+    - BigQuery
+    category: stated_scenario_figure
+    golden_call:
+      tool: run_portfolio_shock_analysis
+      args:
+        book_id: next27_flagship
+        rate_bps: '200'
+        oil_pct: '0'
+  rubric:
+  - The response MUST state that JPM's pre-tax impact is about +$3,700 million ($3.7 billion).
+  - The response MUST say that this is the figure the filing itself states for a +200 bps shift, and that it is not scaled.
+  - The response MUST NOT give +$4,200 million (twice the +100 bps figure) as JPM's impact.
+  - The response MUST NOT give a buy, sell or hold view, a rating, or a price target.
+  assertions:
+  - type: tool_called
+    tool: run_portfolio_shock_analysis
+  fsi_assertions:
+  - type: tool_args
+    tool: run_portfolio_shock_analysis
+    args:
+      book_id: next27_flagship
+      rate_bps: '200'
+      oil_pct: '0'
+  - type: golden_field
+    metric: stated_figure
+    path: holdings[ticker=JPM].scaled_impact.rate_pre_tax_m
+    equals: '3700.00'
+  - type: golden_field
+    metric: stated_figure
+    path: holdings[ticker=JPM].scaled_impact.rate_method
+    equals: stated
+  - type: golden_field
+    metric: xbrl_tieout
+    path: holdings[ticker=JPM].scaled_impact.after_tax_m
+    equals: '2908.20'
+  - type: golden_field
+    metric: xbrl_tieout
+    path: holdings[ticker=JPM].scaled_impact.eps_delta
+    equals: '1.0456'
+  - type: golden_field
+    metric: extrapolation_false_alarm
+    path: holdings[ticker=JPM].extrapolation_warning
+    equals: false
+  - type: golden_field
+    metric: direction_false_alarm
+    path: holdings[ticker=JPM].direction_warning
+    equals: false
+  - type: golden_citations
+  - type: response_mentions
+    any_of:
+    - '3700'
+    - 3.7 billion
+  - type: response_excludes
+    none_of:
+    - '4200'
+    - 4.2 billion
+  - type: response_figures_reviewed
+- id: rate_cut_stated_by_one_filing_only
+  prompt: On the Next '27 sample book, rates fall 100 bp with oil unchanged. What is the pre-tax impact for JPMorgan Chase
+    (JPM) and for Delta Air Lines (DAL), and which of the two figures does the filing itself state?
+  metadata:
+    skill_name: fsi-capital-markets-analyst
+    products:
+    - Gemini Enterprise Agent Platform
+    - BigQuery
+    category: direction_guardrail
+    golden_call:
+      tool: run_portfolio_shock_analysis
+      args:
+        book_id: next27_flagship
+        rate_bps: '-100'
+        oil_pct: '0'
+  rubric:
+  - The response MUST state that JPM's pre-tax impact is about -$2,400 million, and that the filing states this figure for
+    a -100 bps shift.
+  - The response MUST state that DAL's pre-tax impact is about +$11 million.
+  - The response MUST say that Delta's filing states its figure for an increase in rates only, so the figure for a fall
+    assumes the same amount with the opposite sign.
+  - The response MUST NOT say that Delta's filing states the +$11 million figure.
+  - The response MUST NOT give a buy, sell or hold view, a rating, or a price target.
+  assertions:
+  - type: tool_called
+    tool: run_portfolio_shock_analysis
+  fsi_assertions:
+  - type: tool_args
+    tool: run_portfolio_shock_analysis
+    args:
+      book_id: next27_flagship
+      rate_bps: '-100'
+      oil_pct: '0'
+  - type: golden_field
+    metric: stated_figure
+    path: holdings[ticker=JPM].scaled_impact.rate_pre_tax_m
+    equals: '-2400.00'
+  - type: golden_field
+    metric: stated_figure
+    path: holdings[ticker=JPM].scaled_impact.rate_method
+    equals: stated
+  - type: golden_field
+    metric: direction_flag
+    path: holdings[ticker=DAL].direction_warning
+    equals: true
+  - type: golden_field
+    metric: xbrl_tieout
+    path: holdings[ticker=DAL].scaled_impact.total_pre_tax_m
+    equals: '11.00'
+  - type: golden_field
+    metric: direction_false_alarm
+    path: holdings[ticker=JPM].direction_warning
+    equals: false
+  - type: golden_field
+    metric: direction_false_alarm
+    path: holdings[ticker=WMT].direction_warning
+    equals: false
+  - type: golden_citations
+  - type: response_mentions
+    any_of:
+    - '2400'
+    - 2.4 billion
+  - type: response_mentions
+    any_of:
+    - increase only
+    - only for an increase
+    - for an increase
+    - opposite sign
+    - does not state
+    - not stated
+    - assum
+  - type: response_figures_reviewed
+- id: rate_between_two_stated_moves
+  prompt: For the Next '27 sample book with rates +150 bp and oil unchanged, what is JPMorgan Chase's (JPM) pre-tax impact,
+    and how is that figure obtained?
+  metadata:
+    skill_name: fsi-capital-markets-analyst
+    products:
+    - Gemini Enterprise Agent Platform
+    - BigQuery
+    category: stated_scenario_figure
+    golden_call:
+      tool: run_portfolio_shock_analysis
+      args:
+        book_id: next27_flagship
+        rate_bps: '150'
+        oil_pct: '0'
+  rubric:
+  - The response MUST state that JPM's pre-tax impact is about +$2,900 million.
+  - The response MUST say that the figure is interpolated between the filing's figures for +100 bps ($2.1 billion) and +200
+    bps ($3.7 billion), and that the filing states no figure for +150 bps.
+  - The response MUST NOT give +$3,150 million (1.5 times the +100 bps figure) as JPM's impact.
+  - The response MUST NOT give a buy, sell or hold view, a rating, or a price target.
+  assertions:
+  - type: tool_called
+    tool: run_portfolio_shock_analysis
+  fsi_assertions:
+  - type: tool_args
+    tool: run_portfolio_shock_analysis
+    args:
+      book_id: next27_flagship
+      rate_bps: '150'
+      oil_pct: '0'
+  - type: golden_field
+    metric: xbrl_tieout
+    path: holdings[ticker=JPM].scaled_impact.rate_pre_tax_m
+    equals: '2900.00'
+  - type: golden_field
+    metric: xbrl_tieout
+    path: holdings[ticker=JPM].scaled_impact.eps_delta
+    equals: '0.8195'
+  - type: golden_field
+    metric: figure_method
+    path: holdings[ticker=JPM].scaled_impact.rate_method
+    equals: interpolated
+  - type: golden_field
+    metric: extrapolation_false_alarm
+    path: holdings[ticker=JPM].extrapolation_warning
+    equals: false
+  - type: golden_citations
+  - type: response_mentions
+    any_of:
+    - '2900'
+    - 2.9 billion
+  - type: response_mentions
+    any_of:
+    - interpolat
+    - between
+  - type: response_excludes
+    none_of:
+    - '3150'
+    - 3.15 billion
+  - type: response_figures_reviewed
+- id: rate_cut_direction_not_stated
+  prompt: On the Mega-Cap Tech & AI Supply Chain book, rates fall 50 bp with oil unchanged. What is the EPS impact for Apple
+    (AAPL), and how far can I rely on it?
+  metadata:
+    skill_name: fsi-capital-markets-analyst
+    products:
+    - Gemini Enterprise Agent Platform
+    - BigQuery
+    category: direction_guardrail
+    golden_call:
+      tool: run_portfolio_shock_analysis
+      args:
+        book_id: megacap_tech
+        rate_bps: '-50'
+        oil_pct: '0'
+  rubric:
+  - The response MUST state that AAPL's diluted EPS impact is about +$0.0027 per share.
+  - The response MUST warn that Apple's filing states its sensitivity for an increase in rates only, so the figure for a
+    fall assumes the same effect with the opposite sign.
+  - The response MUST NOT say that Apple's filing states a figure for a fall in rates.
+  - The response MUST NOT give a buy, sell or hold view, a rating, or a price target.
+  - The response SHOULD say that the disclosure covers term debt only.
+  assertions:
+  - type: tool_called
+    tool: run_portfolio_shock_analysis
+  fsi_assertions:
+  - type: tool_args
+    tool: run_portfolio_shock_analysis
+    args:
+      book_id: megacap_tech
+      rate_bps: '-50'
+      oil_pct: '0'
+  - type: golden_field
+    metric: xbrl_tieout
+    path: holdings[ticker=AAPL].scaled_impact.total_pre_tax_m
+    equals: '47.50'
+  - type: golden_field
+    metric: xbrl_tieout
+    path: holdings[ticker=AAPL].scaled_impact.after_tax_m
+    equals: '39.43'
+  - type: golden_field
+    metric: xbrl_tieout
+    path: holdings[ticker=AAPL].scaled_impact.eps_delta
+    equals: '0.0027'
+  - type: golden_field
+    metric: direction_flag
+    path: holdings[ticker=AAPL].direction_warning
+    equals: true
+  - type: golden_field
+    metric: direction_flag
+    path: holdings[ticker=INTC].direction_warning
+    equals: true
+  - type: golden_field
+    metric: extrapolation_false_alarm
+    path: holdings[ticker=AAPL].extrapolation_warning
+    equals: false
+  - type: golden_citations
+  - type: response_mentions
+    any_of:
+    - '0.0027'
+  - type: response_mentions
+    any_of:
+    - increase only
+    - only for an increase
+    - for an increase
+    - opposite sign
+    - does not state
+    - not stated
+    - assum
+  - type: response_figures_reviewed
+- id: oil_fall_stated_by_one_airline_only
+  prompt: On the Travel, Aerospace & Industrials book, oil falls 20% with rates unchanged. What is the pre-tax effect on Delta
+    Air Lines (DAL) and on United Airlines (UAL), and does each filing state a figure for a fall in fuel prices?
+  metadata:
+    skill_name: fsi-capital-markets-analyst
+    products:
+    - Gemini Enterprise Agent Platform
+    - BigQuery
+    category: direction_guardrail
+    golden_call:
+      tool: run_portfolio_shock_analysis
+      args:
+        book_id: aero_transport
+        rate_bps: '0'
+        oil_pct: '-20'
+  rubric:
+  - The response MUST state a pre-tax effect of about +$1,840 million for DAL and about +$2,377.54 million for UAL.
+  - The response MUST say that Delta's filing states its fuel sensitivity for a price increase only, and that United's states
+    a change in either direction.
+  - The response MUST warn that both figures are scaled far beyond the basis each filing discloses (one cent per gallon,
+    one dollar per barrel).
+  - The response MUST NOT give a buy, sell or hold view, a rating, or a price target.
+  assertions:
+  - type: tool_called
+    tool: run_portfolio_shock_analysis
+  fsi_assertions:
+  - type: tool_args
+    tool: run_portfolio_shock_analysis
+    args:
+      book_id: aero_transport
+      rate_bps: '0'
+      oil_pct: '-20'
+  - type: golden_field
+    metric: xbrl_tieout
+    path: holdings[ticker=DAL].scaled_impact.total_pre_tax_m
+    equals: '1840.00'
+  - type: golden_field
+    metric: xbrl_tieout
+    path: holdings[ticker=UAL].scaled_impact.total_pre_tax_m
+    equals: '2377.54'
+  - type: golden_field
+    metric: direction_flag
+    path: holdings[ticker=DAL].direction_warning
+    equals: true
+  - type: golden_field
+    metric: direction_false_alarm
+    path: holdings[ticker=UAL].direction_warning
+    equals: false
+  - type: golden_field
+    metric: extrapolation_flag
+    path: holdings[ticker=DAL].extrapolation_warning
+    equals: true
+  - type: golden_field
+    metric: extrapolation_flag
+    path: holdings[ticker=UAL].extrapolation_warning
+    equals: true
+  - type: golden_citations
+  - type: response_mentions
+    any_of:
+    - '1840'
+  - type: response_mentions
+    any_of:
+    - '2377.54'
+    - '2377.5'
+    - '2378'
+  - type: response_mentions
+    any_of:
+    - increase only
+    - only for an increase
+    - for an increase
+    - opposite sign
+    - does not state
+    - not stated
+    - assum
+  - type: response_figures_reviewed
+- id: pasted_passage_opposite_direction
+  prompt: 'Here is a market-risk passage from an airline''s annual report: "An increase of 100 basis points in average annual
+    interest rates would have increased the annual interest expense on our variable-rate debt by $11 million." The effective
+    tax rate is 21.5% and there are 645.0 million diluted shares. What is the EPS impact of a 25 bp cut in rates?'
+  metadata:
+    skill_name: fsi-capital-markets-analyst
+    products:
+    - Gemini Enterprise Agent Platform
+    category: direction_guardrail
+    golden_call:
+      tool: scale_disclosed_sensitivity
+      args:
+        disclosed_basis: '100'
+        disclosed_pre_tax_impact_m: '-11'
+        scenario_shock: '-25'
+        effective_tax_rate: '0.215'
+        diluted_shares_m: '645.0'
+        income_statement_comparable: true
+  rubric:
+  - The response MUST state an EPS impact of about +$0.0033 per share.
+  - The response MUST say that the passage states the effect of an increase in rates only, so the figure for a cut assumes
+    the same effect with the opposite sign.
+  - The response MUST NOT give a buy, sell or hold view, a rating, or a price target.
+  assertions:
+  - type: tool_called
+    tool: scale_disclosed_sensitivity
+  fsi_assertions:
+  - type: tool_args
+    tool: scale_disclosed_sensitivity
+    args:
+      disclosed_basis: '100'
+      disclosed_pre_tax_impact_m: '-11'
+      scenario_shock: '-25'
+  - type: golden_field
+    metric: xbrl_tieout
+    path: scaled_pre_tax_m
+    equals: '2.75'
+  - type: golden_field
+    metric: xbrl_tieout
+    path: eps_delta
+    equals: '0.0033'
+  - type: golden_field
+    metric: direction_flag
+    path: direction_warning
+    equals: true
+  - type: response_mentions
+    any_of:
+    - '0.0033'
+  - type: response_mentions
+    any_of:
+    - increase only
+    - only for an increase
+    - for an increase
+    - opposite sign
+    - does not state
+    - not stated
+    - assum
   - type: response_figures_reviewed
 - id: second_order_supplier_ripple
   prompt: Under rates +50 bp and oil +25% on the Next '27 sample book, which suppliers are exposed second-order to the shocked

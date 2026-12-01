@@ -6,15 +6,16 @@ A dedicated **SEC Form 10-K & XBRL** skill in the `fsi` Agent Plugin for equity 
 
 ## What it does
 
-1. **Scenario scaling.** Scales disclosed interest-rate (`bps`) and commodity (`%`) sensitivities with `decimal.Decimal`, converts them to diluted EPS with the effective tax rate and diluted share count, flags shocks above 2x the disclosed basis, and refuses to turn a fair-value-only disclosure into an EPS figure.
+1. **Scenario figures.** Returns the filing's own figure when the filing states one for the scenario move. Otherwise it scales a disclosed interest-rate (`bps`) or commodity (`%`) sensitivity to the move with `decimal.Decimal`, or interpolates between two stated moves, and says which it did. It converts the result to diluted EPS with the effective tax rate and diluted share count, flags a figure scaled to more than 2x the move it is stated for, flags a move in a direction the filing states no figure for, and refuses to turn a fair-value-only disclosure into an EPS figure.
 2. **Ripple through disclosed links.** Traverses 1st to 3rd-order customer and supplier links in Python and generates the matching BigQuery `CREATE PROPERTY GRAPH` and `GRAPH_TABLE` (GQL) statements.
 3. **Formula-linked workbooks.** Builds a four-sheet `.xlsx` of the scenario model in which every input cites its passage and every output is a live formula (`=D5*(Scenario_Control!$B$2/C5)`), and a four-sheet `.xlsx` of reported figures for up to six companies: the line items, growth and margins as live formulas over them, the peer comparison, and the XBRL tag and filing of every value.
 4. **Filing watcher.** For each issuer, compares one disclosed figure across the two periods reported in the current filing. A four-part credit rubric is reported only for a dataset that carries analyst scores; the bundled book does not.
 5. **Reported figures.** Returns revenue, profit, cash flow, balance-sheet and per-share figures for the latest fiscal years of one company or a peer group, each with its XBRL tag and the accession number of the Form 10-K it comes from, and computes growth, margins and free cash flow with `decimal.Decimal`. The 20 bundled issuers are answered offline. Any other company that files Form 10-K under US GAAP is read from SEC EDGAR when live lookups are switched on. See [Reported figures](#reported-figures).
 6. **Second-model review.** After each answer that used a tool, a second model is given the question, the tool outputs and the answer, and lists every number it cannot support and every statement about a company that has no source in them. In the chat its note appears under the answer; in the live evaluation the figures are a gate. See [Second-model review](#second-model-review).
-7. **Two-tier evaluation and sign-off.** `EVAL.yaml` holds 27 cases. The offline tier replays golden tool calls against the deterministic core. The live tier runs the agent on Vertex AI and grades its tool trajectory, its answer, the figures in it (second-model review) and the rubric. Sign-off is refused unless an evaluation run is attached, and the signer must differ from the maker.
+7. **Two-tier evaluation and sign-off.** `EVAL.yaml` holds 33 cases. The offline tier replays golden tool calls against the deterministic core. The live tier runs the agent on Vertex AI and grades its tool trajectory, its answer, the figures in it (second-model review) and the rubric. Sign-off is refused unless an evaluation run is attached, and the signer must differ from the maker.
 8. **Chat surfaces (MCP App & A2UI).** The same analysis as an interactive SEP-1865 MCP App (`stdio` for IDEs and Streamable HTTP `/mcp` on Cloud Run for Gemini Enterprise, with in-widget Google Sheet sync) and as A2UI v0.9 cards. See [Chat surfaces](#chat-surfaces-mcp-app-and-a2ui-cards).
 9. **Google Sheet link (optional).** Writes the same live-formula scenario model, or the reported figures of up to six companies, into one configured Google Sheet, reads back the scenario an analyst sets there, and checks what the Sheet computed against Python. The workstation shows the Sheet in a fifth tab. See [Google Sheet](#google-sheet-optional).
+10. **Answer key.** `scripts/answer_key.py` builds 173 questions whose right answer is known from the bundled records, among them every rate and fuel move a filing states a figure for and the opposite direction where it states none, and scores the one final figure of a reply in code. It can be put to this agent, to a model with or without web search, or by hand to another product. See [Answer key](#answer-key).
 
 ## Sample data
 
@@ -32,6 +33,17 @@ What the filings give, and what they do not:
 A holding without a converted figure shows a zero impact and a note saying why. The zero means the filing gives no figure that can be converted, not that the issuer has no exposure. 5 of the 12 links state a revenue share; the other 7 are loaded with no share and a note.
 
 Three figures are computed from quoted ones and are marked as derived: United's net rate figure (interest income less interest expense), and the conversion of each airline's fuel sensitivity (per gallon, per barrel) to a percent price move using the average fuel price in the same filing.
+
+Each of the 8 convertible figures also records the direction of move its passage states it for. Five are stated for an increase only (Delta's rate and fuel figures, and the rate figures of United, Apple and Intel). Two are stated for a change in either direction (Walmart's rate figure and United's fuel figure). JPMorgan's earnings-at-risk table states four parallel shifts: +100, -100, +200 and -200 bp. What a scenario then returns:
+
+| Scenario move | Figure returned | Marked as |
+| :--- | :--- | :--- |
+| A move the filing states | The filing's figure, unscaled (JPMorgan at +200 bp: 3,700, not twice the +100 bp figure) | `stated` |
+| Between two stated moves of one direction | The point on the straight line between the two figures | `interpolated` |
+| Any other move in a stated direction | The nearest stated figure times move / stated move; flagged beyond 2x | `scaled` |
+| A direction the filing states no figure for | The figure for the opposite move with the opposite sign, with a direction warning | `scaled` or `interpolated` |
+
+Only the first row is the filing's own figure. The others are estimates by the tool, and every surface says so.
 
 Rebuild the book, or check that the bundled file matches a fresh build:
 
@@ -113,6 +125,7 @@ cp .env.example .env         # only needed for Full Setup and the live evaluatio
 ```bash
 make test                    # offline test suite
 make eval                    # offline evaluation tier
+make answer-key              # writes the answer key's 173 questions; asking a system needs Vertex AI
 make demo                    # workstation at http://127.0.0.1:8080
 ```
 
@@ -127,6 +140,62 @@ python3 scripts/eval_runner.py --live
 ```
 
 Gates and their defaults are listed in `SKILL.md`; override them in `design-spec.md` (`eval_gates`) and pass `--config ./design-spec.md`. The live tier calls three models: the agent (`GEMINI_MODEL`), the second-model reviewer (`FSI_REVIEWER_MODEL`) and the rubric judge (`FSI_JUDGE_MODEL`). It always runs on the bundled data: SEC lookups are switched off for the length of a run. Models are called, so two runs can differ; `citation_exactness_pct` and `trajectory_pass_pct` are held at 100, and a single misquoted passage blocks the run. Run it again after any change to the agent instruction, the tools or the data.
+
+## Answer key
+
+`scripts/answer_key.py` builds questions whose right answer is known from the bundled records, and scores replies to them in code. It is not tied to this skill's agent: any system that answers in text can be asked, and `--hand-sheet` writes a 20-question sheet for a product that is used by hand. Each reply ends with one line, `FINAL: <number>` or `FINAL: NOT REPORTED`. Only that line is scored, by comparison with the key. No model takes part in the scoring, and nothing above the line is checked: quotations, warnings and the rest of the prose stay with the second-model review and the rubric judge of the live evaluation.
+
+| Kind of question | Questions | Right answer |
+| :--- | ---: | :--- |
+| `reported_value` | 80 | One line item of the company's latest Form 10-K, from its XBRL fact |
+| `computed_metric` | 40 | A growth rate or a margin computed from two figures of that Form 10-K |
+| `not_yet_reported` | 20 | `NOT REPORTED`: revenue of a fiscal year that cannot have ended yet |
+| `disclosed_rate_sensitivity` | 17 | The size of the annual earnings effect the filing states for a rate increase (5), or `NOT REPORTED` where it gives a fair-value change only or no figure (12) |
+| `stated_scenario_move` | 12 | The filing's figure, with its sign, for a rate or fuel move it states, asked as a scenario on a portfolio: 9 rate moves, JPMorgan's four shifts among them, and 3 fuel moves |
+| `unstated_scenario_direction` | 4 | `NOT REPORTED`: the same question for the direction the filing states no figure for |
+
+Where an expected answer comes from:
+
+- A reported figure is the XBRL fact of the Form 10-K the question names, and the question carries the tag and the accession number.
+- A scenario figure enters the key only when the number is found in a quoted passage of its record.
+- 10 candidates are left out, each with its reason: 6 line items or margins a company does not tag, United's net rate figure (derived, so left out of two kinds), and two disclosures that are not an annual pre-tax amount or sit in an exhibit.
+- The key reads the market-risk records itself and does not call the scenario engine. A test holds the two against each other: at each of the 12 stated moves the engine must return the key's figure, and at each of the 4 unstated directions it must raise the direction warning.
+- A stated move and an unstated direction are asked in the same words, so the question does not say which of the two it is.
+
+```bash
+make answer-key                                                                    # offline: writes _output/answer_key/questions.jsonl
+python3 scripts/answer_key_ask.py --system plugin_agent \
+    --questions _output/answer_key/questions.jsonl --out _output/answer_key/plugin_agent.jsonl   # Vertex AI; also --system web_search, closed_book
+python3 scripts/answer_key.py compare --by-kind --questions _output/answer_key/questions.jsonl \
+    --answers plugin_agent=_output/answer_key/plugin_agent.jsonl
+python3 scripts/answer_key.py review --questions _output/answer_key/questions.jsonl \
+    --answers plugin_agent=_output/answer_key/plugin_agent.jsonl                   # each reply that is not right, with the passages the key rests on
+```
+
+`answer_key_ask.py` needs Application Default Credentials and the same Vertex AI variables as the live evaluation. A rerun asks only the questions that have no stored reply, so an interrupted run can be resumed. The agent is asked on the bundled data only and without the second-model review.
+
+What was measured, with `gemini-3.8-flash` on Vertex AI (`global`). "Model with Google Search" is that model with Google Search grounding and no other tool.
+
+| 140 questions on reported figures, one run each | Exact, of 120 | Wrong | Declined correctly, of 20 | Invented |
+| :--- | ---: | ---: | ---: | ---: |
+| Model alone, 2026-11-27 | 0 (it declined all) | 0 | 20 | 0 |
+| Model with Google Search, 2026-11-27 | 119 (one empty reply) | 0 | 20 | 0 |
+| This skill's agent, 2026-11-27 | 120 | 0 | 20 | 0 |
+| This skill's agent, 2026-11-30 | 120 | 0 | 20 | 0 |
+
+| 33 questions on market risk, 2026-11-30 | Exact, of 17 | Wrong | Declined correctly, of 16 | Invented |
+| :--- | ---: | ---: | ---: | ---: |
+| Model alone, one run | 0 (it declined all) | 0 | 16 | 0 |
+| Model with Google Search, three runs | 15, 16, 16 | 0 | 16, 15, 16 | 0, 1, 0 |
+| This skill's agent, three runs | 17, 17, 17 | 0 | 16, 16, 16 | 0, 0, 0 |
+
+What these runs show, and what they do not:
+
+- **The agent does not answer better than a current model with web search on reported figures.** Both gave the figure of the filing, apart from one empty reply of the model with search, and neither gave a wrong one. The 2026-11-27 runs used a draft of the key that was not yet part of this skill; the questions on reported figures are unchanged.
+- **On the market-risk questions the model with search slipped in 5 of 99 replies.** Four times it said a filing states no figure where the key quotes one (United's fuel sentence three times, Walmart's rate sentence once). Once it took Delta's figure for a one-cent rise in fuel, gave it the opposite sign for a one-cent fall and committed that as the filing's figure, while noting in the same reply that the filing states the rise only. It never gave a wrong amount for a move a filing states. The comparison is not like for like: the agent holds the quoted passages, and the model has to find the filing.
+- **Why the two scenario kinds exist.** On 2026-11-27, before the scenario tool returned stated figures, this agent was asked for JPMorgan's -100, +200 and -200 bp scenarios on a book, three times each: 2 of 9 replies gave the filing's figure, 4 gave a figure scaled from the +100 bp row and 3 did not arrive within 150 seconds. The engine also gave a rate cut the figure of a rate rise with the opposite sign and no warning. The key now asks every stated move and every unstated direction, and the 2026-11-30 runs above are the agent after that fix.
+- **It is small.** 20 issuers, one Form 10-K each, one model family, three runs at most. The market-risk answers rest on the quoted passages and on the skill authors' reading of them (status, sign, direction); the full filings were not read again when the direction of each figure was recorded on 2026-11-30. A reply that disagrees with the key is a reply to read (`review`), not yet an error.
+- **Not measured:** any product other than the three systems above, and how long a system takes (the runs on 2026-11-30 overlapped).
 
 ## Run: chat with the agent (Vertex AI)
 
@@ -163,7 +232,7 @@ What it does and does not do:
 
 **In the workstation.** When `FSI_SHEET_ID` is set, the page has a fifth tab, Live Google Sheet, with the Sheet inside it and three actions. *Write this scenario to the Sheet* sends the scenario on screen one row at a time, so the rows are seen arriving, and reports the comparison. *Read the scenario from the Sheet* takes the two values from the Sheet; the page then shows the figures Python computes for them and lists any edited input. *Write reported figures to the Sheet* writes `Reported_Figures`, `Metrics`, `Comparison` and `Sources` for one to six tickers and reconciles every computed cell against Python. The workstation's Sheet is fixed when it starts, and nothing the browser sends can name another one. Whether the Sheet appears inside the page depends on the browser and on the Google account; *Open in a new window* does not.
 
-**Checked against Google Sheets**, on 2026-11-23, with a Sheet in the `en_US` locale. Google Sheets computed the 72 formulas of the 12-holding book to the engine's figures on 12 of 12 rows at rates +50 bp with oil +25%, and again after oil was set to 40 in the Sheet; an input overwritten in the Sheet was listed as edited. For `DAL, UAL` (8 company-year rows, 99 formula cells across `Metrics` and `Comparison`), Google Sheets matched Python on 130 of 130 checked cells. Formulas are written with a comma between arguments, and a Sheet whose locale uses a semicolon was not tried. In headless Chrome (not signed in to Google), the embedded frame shows Google's sign-in page, so rendering inside the frame remains unverified until checked in a signed-in browser.
+**Checked against Google Sheets**, on 2026-11-23, with a Sheet in the `en_US` locale. Google Sheets computed the 72 formulas of the 12-holding book to the engine's figures on 12 of 12 rows at rates +50 bp with oil +25%, and again after oil was set to 40 in the Sheet; an input overwritten in the Sheet was listed as edited. For `DAL, UAL` (8 company-year rows, 99 formula cells across `Metrics` and `Comparison`), Google Sheets matched Python on 130 of 130 checked cells. On 2026-11-30 the model tab gained two columns for the direction each figure is stated for, columns for the further rate moves a filing states, a rate formula that follows those moves, and the guardrail value `DIRECTION NOT STATED`. The test suite's formula evaluator recomputed them for 18 rate moves and 3 oil moves on the 12-holding book and for three shapes of disclosure the book does not hold; Google Sheets has not computed them, so the 2026-11-23 check does not cover them. Formulas are written with a comma between arguments, and a Sheet whose locale uses a semicolon was not tried. In headless Chrome (not signed in to Google), the embedded frame shows Google's sign-in page, so rendering inside the frame remains unverified until checked in a signed-in browser.
 
 ## Chat surfaces: MCP App and A2UI cards
 
@@ -227,12 +296,14 @@ The script deploys one service that only IAM-authorised callers can open. It run
 ## Current limits
 
 - Market-risk sensitivities, disclosed links and the filing watcher cover the 20 issuers in the bundled book, and no filing text is fetched at run time: `scripts/build_sample_book.py` reads SEC EDGAR when the book is built, and adding an issuer means adding its passages there. Reported figures cover those 20 offline, and any other Form 10-K filer under US GAAP when live lookups are on.
+- A figure for a move the filing does not state is an estimate: one stated figure scaled to the move, or a straight line between two. It ignores hedges that reset, rate floors, pass-through to customers and changes in volumes, and under a direction warning it also assumes that the opposite move has the opposite effect. Only JPMorgan's filing in the bundled book states more than one rate move.
 - Reported figures are annual and are what the company tagged in XBRL. A value comes from the most recent Form 10-K that SEC company facts holds; when SEC has not yet added a new filing, the latest year shown is the one before.
 - The evaluation runs with SEC lookups off. The live lookup is covered by unit tests with a stand-in for SEC and by a manual check of six companies on 2026-11-22, not by the evaluation gate.
 - The second-model review is a model's opinion, measured on planted errors and planted statements only (see [Second-model review](#second-model-review)). It adds a model call to every chat answer that used a tool. A statement it lists is not removed from the answer.
 - The filing watcher compares two periods reported in one filing. It does not compare two filings.
 - The Google Sheet link writes the scenario model and the reported-figures tabs, into one Sheet that a person has created and shared. Its unit tests use an in-memory spreadsheet, and it was run against Google Sheets once (see [Google Sheet](#google-sheet-optional)). The `.xlsx` exports write live formulas, which the tests recompute with a small formula evaluator and not with a spreadsheet application. A separate formula library recalculated the reported-figures workbook for all 16 bundled issuers once, on 2026-11-23, with a script that is not part of this skill: 813 of 813 formulas gave the figure computed in Python.
 - An evaluation run is tied to the dataset it ran on, not to the agent instruction or the code.
+- The answer key scores one committed figure per reply and nothing else in it. It covers the 20 bundled issuers, its market-risk answers rest on the skill authors' reading of the quoted passages, and it is not a release gate (see [Answer key](#answer-key)).
 - `scripts/server.py` serves the workstation and does not host the agent as a service: the agent runs in it only during a live evaluation. The Cloud Run template deploys this workstation. It has been deployed once, as a private service, and one live evaluation was run in it; it has not been load-tested.
 - Scanned PDFs are detected and refused; OCR is not implemented.
 - The MCP App (`scripts/mcp_server.py`) runs over `stdio` by default and over Streamable HTTP (`--transport streamable-http --full-suite`) on private Cloud Run (`deploy_mcp_cloudrun.sh`). It was verified live in Gemini Enterprise on a Google Cloud sandbox project on 2026-11-23 (`show_ripple_graph`, `recompute_ripple_graph`, and `push_scenario_from_widget` writing 110 reconciled cells to Google Sheets). A client that does not implement MCP Apps receives the tool's text summary only.

@@ -472,16 +472,63 @@ def test_without_a_configured_sheet_the_tools_say_so_and_an_evaluation_never_has
 
 
 def test_the_sheet_says_which_tax_rate_each_row_uses(fake_sheet: Any) -> None:
-    """The Sheet showed 0.21 for one holding with no word on why; its last column now names the basis of column J."""
+    """The Sheet showed 0.21 for one holding with no word on why; column Q now names the basis of column J."""
     analysis = fsi_engine.analyze_book("megacap_tech", rate_bps="50", oil_pct="25")
     payload = model_exporter.build_google_sheets_batch_payload(analysis)
     header, *rows = next(block["values"] for block in payload["data"] if block["range"].startswith("Portfolio_Shock_Model"))
-    assert header[-1] == "Tax Rate Basis" and len(header) == 17 and all(len(row) == 17 for row in rows)
-    basis = {row[0]: (row[9], row[-1]) for row in rows}
+    # Columns A to S; no issuer of this book states a second rate move, so no column follows them.
+    assert header[16:] == ["Tax Rate Basis", "Rate Stated For", "Oil Stated For"]
+    assert len(header) == model_exporter.FIXED_MODEL_COLUMNS == 19 and all(len(row) == 19 for row in rows)
+    basis = {row[0]: (row[9], row[16]) for row in rows}
     assert basis["AAPL"] == (0.17, "XBRL effective tax rate")
     assert basis["INTC"][0] == 0.21
     assert basis["INTC"][1].startswith("Tax: after-tax impact and EPS use the US federal statutory rate of 21%")
-    # The extra column is text beside the model: what is read back and reconciled is still columns A to P.
+    # The extra column is text beside the model: it is not an input, so it is not reconciled.
     written = sheets_sync.write_scenario(fake_sheet, "megacap_tech", "50", "25")
     assert fake_sheet.tabs[MODEL][5][16].startswith("Tax: after-tax impact and EPS use the US federal statutory rate")
     assert written["reconciliation"]["mismatch_count"] == 0 and written["reconciliation"]["rows_matching"] == 5
+
+
+def test_the_sheet_holds_the_stated_direction_and_the_further_stated_moves(fake_sheet: Any) -> None:
+    """An analyst can type any scenario into the Sheet, so the Sheet has to hold what the rate formula of a row
+    with several stated moves reads, and an edit to one of those cells is reported like any other edited input."""
+    written = sheets_sync.write_scenario(fake_sheet, BOOK, "200", "0")
+    model = fake_sheet.tabs[MODEL]
+    assert model[0][16:] == [
+        "Tax Rate Basis",
+        "Rate Stated For",
+        "Oil Stated For",
+        "Other Rate Move 1 (bps)",
+        "Filing's Figure 1 ($M)",
+        "Other Rate Move 2 (bps)",
+        "Filing's Figure 2 ($M)",
+        "Other Rate Move 3 (bps)",
+        "Filing's Figure 3 ($M)",
+    ]
+    row, delta_row = fake_sheet.row_of("JPM"), fake_sheet.row_of("DAL")
+    bank, delta = model[row - 1], model[delta_row - 1]
+    assert bank[17:] == ["either", "", -100.0, -2400.0, 200.0, 3700.0, -200.0, -6000.0]
+    assert all(cell in bank[6] for cell in (f"T{row}", f"U{row}", f"V{row}", f"W{row}", f"X{row}", f"Y{row}"))
+    assert delta[17:] == ["increase", "increase", "", "", "", "", "", ""]
+    assert delta[6] == f'=IF(C{delta_row}="",0,D{delta_row}*(Scenario_Control!$B$2/C{delta_row}))'
+    assert written["reconciliation"]["rows_matching"] == 12 and written["formula_cells"] == 12 * 6
+
+    # The model tab is read back beyond column P, so an edit to a stated figure or to a direction is seen.
+    assert fake_sheet.calls[-1] == f"read ['{sheets_sync.MODEL_RANGE}']" and sheets_sync.MODEL_RANGE.endswith("!A1:AZ200")
+    fake_sheet.set(MODEL, f"W{row}", 4200.0)
+    fake_sheet.set(MODEL, f"R{delta_row}", "either")
+    reconciliation = sheets_sync.read_scenario(fake_sheet)["reconciliation"]
+    assert reconciliation["rows_matching"] == 10 and reconciliation["edited_input_count"] == 2
+    edited = {item["ticker"]: item for item in reconciliation["edited_inputs"]}
+    assert (edited["JPM"]["cell"], edited["JPM"]["sheet_value"]) == (f"Portfolio_Shock_Model!W{row}", "4200")
+    assert Decimal(edited["JPM"]["filing_value"]) == 3700
+    assert (edited["DAL"]["cell"], edited["DAL"]["sheet_value"], edited["DAL"]["filing_value"]) == (
+        f"Portfolio_Shock_Model!R{delta_row}",
+        "either",
+        "increase",
+    )
+
+    # A book in which no filing states a second move has no such columns, and a second write leaves none behind.
+    sheets_sync.write_scenario(fake_sheet, "megacap_tech", "-50", "0")
+    assert all(len(cells) <= model_exporter.FIXED_MODEL_COLUMNS for cells in fake_sheet.tabs[MODEL])
+    assert sheets_sync.read_scenario(fake_sheet)["reconciliation"]["rows_matching"] == 5

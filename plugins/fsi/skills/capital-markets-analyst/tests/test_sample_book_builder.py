@@ -296,6 +296,28 @@ def test_bundled_dataset_matches_the_builder_specs() -> None:
                 ), (ticker, factor, needle)
             if "components" in record:
                 assert sum(Decimal(c["amount_m"]) for c in record["components"]) == Decimal(record["pre_tax_impact_m"])
+            # The numbers a figure is computed from, its direction and its notes are the spec's, key for key.
+            for key in (
+                "disclosed_basis_bps",
+                "disclosed_basis_unit",
+                "disclosed_basis_value",
+                "reference_price_usd_per_gallon",
+                "disclosed_direction",
+                "pre_tax_impact_m",
+                "components",
+                "derivation",
+                "basis_note",
+                "non_comparable_flag",
+                "coverage_note",
+            ):
+                assert record.get(key) == spec.get(key), (ticker, factor, key)
+            if record["status"] == fsi_engine.STATUS_INCOME_STATEMENT:
+                build_sample_book.check_direction(ticker, factor, record)
+            assert ("other_stated_moves" in record) == ("other_stated_moves" in spec), (ticker, factor)
+            if "other_stated_moves" in spec:
+                # Rebuilt from the spec against the bundled passages, the stored moves come out the same.
+                rebuilt = build_sample_book.build_other_stated_moves(ticker, factor, spec, record["passages"])
+                assert record["other_stated_moves"] == rebuilt, (ticker, factor)
 
     edges = {edge["edge_id"]: edge for edge in dataset["supply_chain_edges"]}
     assert list(edges) == [spec["edge_id"] for spec in build_sample_book.EDGES]
@@ -313,3 +335,56 @@ def test_bundled_dataset_matches_the_builder_specs() -> None:
     assert strip(later) == strip(dataset)
     later["companies"]["DAL"]["xbrl"]["revenue_m"] = "1"
     assert strip(later) != strip(dataset)
+
+
+def test_direction_and_other_stated_moves_are_checked_before_they_are_stored() -> None:
+    """A record says which direction of move its figure is stated for, and every further stated move is tied to
+    the bundled passage that shows it."""
+    check, build, error = build_sample_book.check_direction, build_sample_book.build_other_stated_moves, build_sample_book.BuildError
+
+    for record in (
+        {"disclosed_basis_bps": "100", "disclosed_direction": "increase"},
+        {"disclosed_basis_bps": "100", "disclosed_direction": "either"},
+        {"disclosed_basis_bps": "-100", "disclosed_direction": "decrease"},
+        {"disclosed_basis_value": "0.01", "disclosed_direction": "increase"},
+    ):
+        check("ABC", "rate", record)
+    for record, message in (
+        ({"disclosed_basis_bps": "100"}, "disclosed_direction must be one of"),
+        ({"disclosed_basis_bps": "100", "disclosed_direction": "up"}, "disclosed_direction must be one of"),
+        # The basis carries the sign of the stated move, so the two cannot disagree.
+        ({"disclosed_basis_bps": "100", "disclosed_direction": "decrease"}, "does not fit the direction"),
+        ({"disclosed_basis_bps": "-100", "disclosed_direction": "either"}, "does not fit the direction"),
+        ({"disclosed_basis_bps": "0", "disclosed_direction": "increase"}, "does not fit the direction"),
+        ({"disclosed_direction": "increase"}, "exactly one disclosed basis"),
+        ({"disclosed_basis_bps": "many", "disclosed_direction": "increase"}, "is not a number"),
+    ):
+        with pytest.raises(error, match=message):
+            check("ABC", "rate", record)
+
+    passages = [{"text": "+100 bps shift | $2.1"}, {"text": "-100 bps shift | (2.4)"}, {"text": "+200 bps shift | 3.7"}]
+    first = {"move_bps": "-100", "pre_tax_impact_m": "-2400", "passage": 1, "expect": ["-100 bps", "(2.4)"]}
+    second = {"move_bps": "200", "pre_tax_impact_m": "3700", "passage": 2, "expect": ["+200 bps", "3.7"]}
+    spec = {"disclosed_basis_bps": "100", "disclosed_direction": "increase", "other_stated_moves": [first, second]}
+    assert build("ABC", "rate", spec, passages) == [
+        {"move_bps": "-100", "pre_tax_impact_m": "-2400", "passage": "-100 bps shift | (2.4)"},
+        {"move_bps": "200", "pre_tax_impact_m": "3700", "passage": "+200 bps shift | 3.7"},
+    ]
+
+    failures = {
+        "is zero or is stated twice": [{"move_bps": "100"}, {"move_bps": "0"}, {"move_bps": "200"}],
+        # Passage 0 is the quoted basis; another move is stated in a supporting passage of the record.
+        "is not a supporting passage": [{"passage": 0}, {"passage": 3}, {"passage": "1"}],
+        "is not in the passage of": [{"expect": ["(2.5)"]}],
+        "needs the texts its passage must contain": [{"expect": []}],
+        "is not a number": [{"pre_tax_impact_m": "2.4bn"}, {"move_bps": "minus 100"}],
+    }
+    for message, changes in failures.items():
+        for change in changes:
+            with pytest.raises(error, match=message):
+                build("ABC", "rate", {**spec, "other_stated_moves": [{**first, **change}, second]}, passages)
+    # A passage that states a change in either direction already covers the opposite move.
+    with pytest.raises(error, match="is zero or is stated twice"):
+        build("ABC", "rate", {**spec, "disclosed_direction": "either"}, passages)
+    with pytest.raises(error, match="needs a basis in basis points"):
+        build("ABC", "oil", {"other_stated_moves": [first]}, passages)

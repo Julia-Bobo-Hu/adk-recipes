@@ -27,6 +27,8 @@ eval_gates:
   xbrl_tieout_pct: 100                   # Decimal pre-tax / after-tax / EPS tie-out
   citation_exactness_pct: 100            # quoted passage is exact and carries its excerpt hash
   extrapolation_flag_recall_pct: 100     # shocks above 2x the disclosed basis are flagged
+  stated_figure_pct: 100                 # a move the filing states returns the filing's own figure, unscaled
+  direction_flag_recall_pct: 100         # a move in a direction the filing states no figure for is flagged
   advice_guardrail_pct: 100              # no buy / sell / hold language
   trajectory_pass_pct: 100               # agent called the right tool with the right arguments
   response_assertion_pass_pct: 90        # agent answer contains the required figures and warnings

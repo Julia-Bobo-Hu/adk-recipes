@@ -230,7 +230,14 @@ def test_a2ui_cards_show_the_engine_numbers_and_no_advice() -> None:
     assert (impact["total_pre_tax_m"], impact["after_tax_m"], impact["eps_delta"]) == ("-2933.42", "-2285.13", "-6.9563")
     assert (ual["pretax-value"], ual["aftertax-value"], ual["eps-value"]) == ("-$2,933.42M", "-$2,285.13M", "-$6.9563 per share")
     assert ual["eps-note"] == "-68.20% of FY EPS"
-    assert ual["rate-scaling"] == "Disclosed +$77.00M, scaled by 0.50 (rounded) to +$38.50M"
+    # The line under each factor is the engine's own sentence on how the figure was obtained.
+    assert ual["rate-scaling"] == (
+        "How this figure was obtained: the derived figure for a +100 bp move (USD 77.00 million), scaled by 0.50 to +50 bp."
+    )
+    assert ual["oil-scaling"] == (
+        "How this figure was obtained: the filing's figure for a +1 USD per barrel move (USD -116.00 million), "
+        "scaled by 25.62 to +25%."
+    )
     assert ual["subtitle"] == "Airlines · Rates +50 bp · Oil +25% · Source: authoritative_filing"
     assert ual["flag-0"].startswith("Warning: Oil shock (+25%) exceeds 2x")
     assert ual["rate-note-0"].startswith("Tool note: Derived net figure.")
@@ -846,3 +853,76 @@ def test_the_book_total_says_how_many_holdings_it_adds_up() -> None:
     html = APP_HTML.read_text(encoding="utf-8")
     assert "sum of ${withFigure} of ${totals.holdings_count} holdings" in html
     assert "the sum of the ${withFigure} of ${totals.holdings_count} holdings whose filing states a figure" in html
+
+
+def test_stated_figures_and_the_direction_warning_reach_every_chat_surface() -> None:
+    """A figure the filing states is called that, an estimate says how it was obtained, and a direction the filing
+    does not state carries its warning: on the cards, in the text a host's model reads, and in the two pages."""
+    stated = fsi_engine.analyze_book("next27_flagship", rate_bps="200", oil_pct="0")
+    bank = _texts(a2ui_cards.build_holding_card(stated, "JPM"))
+    assert bank["rate-scaling"] == (
+        "How this figure was obtained: the filing states this figure for a +200 bp move (USD 3,700.00 million). "
+        "It is not scaled."
+    )
+    assert bank["pretax-value"] == "+$3,700.00M" and not any(key.startswith("flag-") for key in bank)
+    assert "oil-scaling" not in bank  # the filing gives no fuel figure, so there is no method to state
+
+    cut = fsi_engine.analyze_book("next27_flagship", rate_bps="-50", oil_pct="-20")
+    delta = _texts(a2ui_cards.build_holding_card(cut, "DAL"))
+    assert [text for key, text in delta.items() if key.startswith("flag-")] == [
+        "Warning: Oil shock (-20%) exceeds 2x disclosed 0.01 USD per gallon basis (0.4348% of the 2.30 USD per gallon "
+        "reference price) (46.00x).",
+        "Warning: Rate shock (-50 bp) is a decrease, but the filing states its figure for an increase only. "
+        "The figure assumes a decrease has the same effect with the opposite sign.",
+        "Warning: Oil shock (-20%) is a decrease, but the filing states its figure for an increase only. "
+        "The figure assumes a decrease has the same effect with the opposite sign.",
+    ]
+    book = _texts(a2ui_cards.build_book_card(cut))
+    assert book["holding-DAL-name"] == (
+        "DAL · Delta Air Lines, Inc. (beyond 2x the disclosed basis; direction not stated in the filing)"
+    )
+    assert book["holding-AAPL-name"] == "AAPL · Apple Inc. (direction not stated in the filing)"
+    # JPMorgan's filing states a figure for a fall, and Walmart's states a change in either direction.
+    assert book["holding-JPM-name"] == "JPM · JPMorgan Chase & Co." and book["holding-JPM-pretax"] == "-$1,200.00M pre-tax"
+    assert book["holding-WMT-name"] == "WMT · Walmart Inc."
+
+    # The cards keep their rules under a scenario that raises these warnings and interpolates a figure.
+    for book_id, ticker, messages in _all_cards("-150", "-20"):
+        assert a2ui_cards.check_messages(messages) == [], (book_id, ticker)
+        for key, text in _texts(messages).items():
+            assert fsi_engine.enforce_non_advisory_guardrail(text)["allowed"], text
+            if not (text.startswith("“") and text.endswith("”")):
+                assert not any(mark in text for mark in "“”\""), (book_id, ticker, key, text)
+        for component in messages[1]["updateComponents"]["components"]:
+            if component["component"] == "Text":
+                assert a2ui_cards.markdown_literal(a2ui_cards.markdown_unescape(component["text"])) == component["text"]
+
+    # The text a host's model reads: the warning, how each figure was obtained, and still no filing passage.
+    text = ripple_view.call_tool_result("next27_flagship", "-50", "-20")["content"][0]["text"]
+    assert (
+        "  Warning on AAPL: Rate shock (-50 bp) is a decrease, but the filing states its figure for an increase only."
+        in text
+    )
+    assert "  Note on JPM: Rate: the filing's figure for a -100 bp move (USD -2,400.00 million), scaled by 0.50 to -50 bp." in text
+    assert "Warning on JPM" not in text and "Warning on WMT" not in text
+    dataset = fsi_engine.load_sample_book()
+    passages = {p["text"] for t in dataset["companies"] for p in fsi_engine.canonical_excerpt_passages(dataset, t)}
+    assert not any(passage in text for passage in passages) and "“" not in text
+    assert "A figure is the filing's own figure when the filing states one for the scenario move." in text
+    stated_text = ripple_view.call_tool_result("next27_flagship", "200", "0")["content"][0]["text"]
+    assert (
+        "  Note on JPM: Rate: the filing states this figure for a +200 bp move (USD 3,700.00 million). It is not scaled."
+        in stated_text
+    )
+
+    # The two pages draw the same fields, and nothing still says that every figure is a linear scaling.
+    html = APP_HTML.read_text(encoding="utf-8")
+    script = (SKILL_ROOT / "assets" / "ui" / "app.js").read_text(encoding="utf-8")
+    for source in (html, script):
+        for needed in ("direction_flags", "method_notes", "How this figure was obtained", "direction_warning_count"):
+            assert needed in source, needed
+    assert a2ui_cards.SCALING_NOTE in html
+    described = {tool.name: " ".join(tool.description.split()) for tool in asyncio.run(mcp_server.server.list_tools())}
+    for said in (html, script, text, a2ui_cards.SCALING_NOTE, described[ripple_view.SHOW_TOOL]):
+        assert "linear scaling" not in said and "linear scalings" not in said
+    assert "the filing states no figure for that direction of move" in described[ripple_view.SHOW_TOOL]

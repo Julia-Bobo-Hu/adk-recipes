@@ -89,11 +89,13 @@ class RippleView(BaseModel):
     portfolio_totals: dict[str, Any] = Field(
         description="Sum over the holdings whose filing states a convertible figure: pre-tax and after-tax impact "
         "in USD millions (decimal strings). Also the number of holdings in the book and how many carry an "
-        "extrapolation or non-comparable warning. A holding without a convertible figure adds nothing to the sums."
+        "extrapolation, direction or non-comparable warning. A holding without a convertible figure adds nothing "
+        "to the sums."
     )
     holdings: list[dict[str, Any]] = Field(
-        description="One record per holding: disclosed basis, scaled pre-tax and after-tax impact in USD "
-        "millions, diluted EPS change in USD per share, warnings, notes, and for each factor the citation "
+        description="One record per holding: disclosed basis, pre-tax and after-tax impact in USD "
+        "millions, diluted EPS change in USD per share, how each figure was obtained (the filing's own figure "
+        "for the move, scaled, interpolated or derived), warnings, notes, and for each factor the citation "
         "(doc_id, sha256, filing_section, verbatim_quote, source_posture)."
     )
     contagion_graph: dict[str, Any] = Field(
@@ -261,7 +263,10 @@ def summarize_for_model(view: dict[str, Any]) -> str:
             f"after-tax {format_decimal(impact['after_tax_m'])} USD million, diluted EPS {impact['eps_delta']} USD per share. "
             f"Source: {holding['provenance'][0]['doc_id']}.{flag}"
         )
-        for note in holding.get("conversion_notes", []):
+        for warning in holding["direction_flags"]:
+            lines.append(f"  Warning on {holding['ticker']}: {warning}")
+        # How each figure was obtained, then the notes on the conversion to after-tax earnings and EPS.
+        for note in [*holding["method_notes"], *holding.get("conversion_notes", [])]:
             lines.append(f"  Note on {holding['ticker']}: {note}")
     lines.append("")
     lines.append(
@@ -287,8 +292,9 @@ def summarize_for_model(view: dict[str, Any]) -> str:
             "",
             "The interactive view shows the filing passage, document id and SHA-256 behind every figure and link. "
             "This text carries no filing passage: do not quote filing text from memory; point the user to the view.",
-            "Every figure is a linear scaling of the issuer's own disclosed sensitivity, computed by the tool in "
-            "decimal arithmetic. Do not recompute or extend the figures, and do not present them as a forecast. "
+            "A figure is the filing's own figure when the filing states one for the scenario move. Otherwise the "
+            "tool scales or interpolates it from the figures the filing states, in decimal arithmetic; the note on "
+            "each holding says which. Do not recompute or extend the figures, and do not present them as a forecast. "
             "Not investment advice.",
             "If you restate a figure, copy it exactly as written here, with its sign: a negative impact is a loss "
             "and a positive one a gain. Add no figure, cause or characterisation of your own. Write a link as "

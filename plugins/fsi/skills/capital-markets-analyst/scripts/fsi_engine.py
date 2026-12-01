@@ -7,6 +7,8 @@ Python ``decimal.Decimal`` with explicit provenance spans and compliance guardra
 from __future__ import annotations
 
 import argparse
+from collections.abc import Sequence
+from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
 import json
@@ -56,6 +58,21 @@ SENSITIVITY_STATUSES = (
     STATUS_INCORPORATED_BY_REFERENCE,
     STATUS_NONE_FOUND,
 )
+
+# The direction of move a passage states its figure for. ``either`` is a passage that states a change
+# in either direction ("a 100 basis point change ... would change ..."). The basis of a record carries
+# the sign of the stated move: positive for an increase or for either direction, negative for a decrease.
+DIRECTION_INCREASE = "increase"
+DIRECTION_DECREASE = "decrease"
+DIRECTION_EITHER = "either"
+DIRECTIONS = (DIRECTION_INCREASE, DIRECTION_DECREASE, DIRECTION_EITHER)
+
+# How a scenario figure was obtained from the figure or figures the filing states.
+METHOD_STATED = "stated"  # the filing states a figure for exactly this move; nothing is scaled
+METHOD_DERIVED = "derived"  # the move is the disclosed one, but its figure is computed from several stated figures
+METHOD_SCALED = "scaled"  # one stated figure multiplied by (scenario move / stated move)
+METHOD_INTERPOLATED = "interpolated"  # on the straight line between the two nearest stated figures
+METHODS = (METHOD_STATED, METHOD_DERIVED, METHOD_SCALED, METHOD_INTERPOLATED)
 
 # Unit constant used to convert a per-barrel fuel sensitivity to a per-gallon price.
 GALLONS_PER_BARREL = Decimal("42")
@@ -282,6 +299,221 @@ def _oil_basis_label(info: dict[str, Any], basis_pct: Decimal) -> str:
     )
 
 
+@dataclass(frozen=True)
+class StatedPoint:
+    """One move for which a sensitivity record holds a pre-tax figure.
+
+    ``move`` is signed. For a rate record it is in basis points. For an oil record it is a
+    multiple of the stated basis, so ``1`` is the stated move itself. ``label`` names the move
+    for a reader. ``derived`` is True when the figure is computed from several stated figures
+    and is not stated itself.
+    """
+
+    move: Decimal
+    impact_m: Decimal
+    label: str
+    derived: bool = False
+
+
+@dataclass(frozen=True)
+class Reading:
+    """A scenario figure read off the stated points of one sensitivity.
+
+    ``used`` is the point the figure comes from, or the two points it lies between; it is empty
+    when the scenario does not move the factor. ``multiplier`` is the scenario move divided by
+    the move of ``used[0]`` and is None for an interpolated figure. ``mirrored`` is True when
+    the filing states no figure for a move in the scenario's direction, so the points of the
+    other direction were used with the opposite sign.
+    """
+
+    value_m: Decimal
+    method: str | None
+    used: tuple[StatedPoint, ...]
+    multiplier: Decimal | None
+    mirrored: bool
+
+
+def read_stated_points(points: Sequence[StatedPoint], move: Decimal) -> Reading:
+    """Return the figure for ``move`` from the moves a filing states a figure for.
+
+    - A move the filing states returns the filing's figure, unscaled.
+    - A move between two stated moves of the same direction lies on the straight line between
+      their figures.
+    - A move smaller than the smallest stated one, or larger than the largest, is the nearest
+      stated figure multiplied by (move / stated move).
+    - When no point lies in the direction of ``move``, the points of the other direction are
+      used with the opposite sign and the reading is marked ``mirrored``.
+
+    Raises:
+        ValueError: if ``points`` is empty or holds a zero move.
+    """
+    if not points or any(point.move == 0 for point in points):
+        raise ValueError("A sensitivity needs at least one stated move, and no stated move may be zero.")
+    if move == 0:
+        return Reading(Decimal("0"), None, (), Decimal("0"), False)
+
+    same_direction = [point for point in points if (point.move > 0) == (move > 0)]
+    mirrored = not same_direction
+    # On the mirrored side the same curve is read at the opposite move and its figure changes sign.
+    target = -move if mirrored else move
+    ordered = sorted(same_direction or points, key=lambda point: abs(point.move))
+
+    exact = next((point for point in ordered if point.move == target), None)
+    if exact is not None and not mirrored:
+        return Reading(exact.impact_m, METHOD_DERIVED if exact.derived else METHOD_STATED, (exact,), Decimal("1"), False)
+
+    nearest, furthest = ordered[0], ordered[-1]
+    if exact is not None or abs(target) < abs(nearest.move) or abs(target) > abs(furthest.move):
+        anchor = exact or (nearest if abs(target) < abs(nearest.move) else furthest)
+        multiplier = move / anchor.move
+        return Reading(anchor.impact_m * multiplier, METHOD_SCALED, (anchor,), multiplier, mirrored)
+
+    upper = next(index for index, point in enumerate(ordered) if abs(point.move) > abs(target))
+    low, high = ordered[upper - 1], ordered[upper]
+    value = low.impact_m + (high.impact_m - low.impact_m) * (target - low.move) / (high.move - low.move)
+    return Reading(-value if mirrored else value, METHOD_INTERPOLATED, (low, high), None, mirrored)
+
+
+def _signed(value: Decimal) -> str:
+    """A number with an explicit sign and no exponent: 100 -> '+100', -12.5 -> '-12.5'."""
+    return f"{value:+f}"
+
+
+def stated_rate_points(info: dict[str, Any]) -> list[StatedPoint]:
+    """The rate moves an income-statement record holds a figure for, the quoted basis first.
+
+    A record whose passage states a change in either direction also holds the opposite move
+    with the opposite figure. ``other_stated_moves`` are further moves for which the same
+    filing states a figure of its own.
+    """
+    basis = Decimal(str(info["disclosed_basis_bps"]))
+    impact = Decimal(str(info["pre_tax_impact_m"]))
+    # A record with components holds a net figure that the filing does not state itself.
+    derived = bool(info.get("components"))
+    points = [StatedPoint(basis, impact, f"{_signed(basis)} bp", derived)]
+    if info.get("disclosed_direction") == DIRECTION_EITHER:
+        points.append(StatedPoint(-basis, -impact, f"{_signed(-basis)} bp", derived))
+    for other in info.get("other_stated_moves") or []:
+        move = Decimal(str(other["move_bps"]))
+        points.append(StatedPoint(move, Decimal(str(other["pre_tax_impact_m"])), f"{_signed(move)} bp"))
+    return points
+
+
+def _oil_move_label(info: dict[str, Any], sign: Decimal) -> str:
+    """Name the stated fuel move (``sign`` 1) or its opposite (``sign`` -1) in the unit the filing uses."""
+    if info.get("disclosed_basis_pct") is not None:
+        return f"{_signed(Decimal(str(info['disclosed_basis_pct'])) * sign)}%"
+    unit_text = {"usd_per_gallon": "USD per gallon", "usd_per_barrel": "USD per barrel"}[info["disclosed_basis_unit"]]
+    return f"{_signed(Decimal(str(info['disclosed_basis_value'])) * sign)} {unit_text}"
+
+
+def stated_oil_points(info: dict[str, Any]) -> list[StatedPoint]:
+    """The fuel moves an income-statement record holds a figure for, as multiples of the stated basis.
+
+    A fuel basis may be stated per gallon or per barrel, so a scenario is measured in multiples of
+    it (``_oil_multiplier``): the stated move is ``1`` and, for a passage that states a change in
+    either direction, the opposite move is ``-1``.
+    """
+    impact = Decimal(str(info["pre_tax_impact_m"]))
+    points = [StatedPoint(Decimal("1"), impact, _oil_move_label(info, Decimal("1")))]
+    if info.get("disclosed_direction") == DIRECTION_EITHER:
+        points.append(StatedPoint(Decimal("-1"), -impact, _oil_move_label(info, Decimal("-1"))))
+    return points
+
+
+def _quoted_direction(info: dict[str, Any], basis: Decimal) -> str:
+    """The direction of move the quoted passage states its figure for.
+
+    Only ``either`` is read from the record. An increase or a decrease is the sign of the basis,
+    so a record that does not name a direction is never taken to hold for both.
+    """
+    if info.get("disclosed_direction") == DIRECTION_EITHER:
+        return DIRECTION_EITHER
+    return DIRECTION_DECREASE if basis < 0 else DIRECTION_INCREASE
+
+
+def _stated_for(points: Sequence[StatedPoint], basis: Decimal) -> str:
+    """The direction or directions of move for which the filing states a figure, over all its stated moves."""
+    # points[0] is the quoted basis; a point of the other sign is a stated move in the other direction.
+    if any((point.move > 0) != (points[0].move > 0) for point in points):
+        return DIRECTION_EITHER
+    return DIRECTION_DECREASE if basis < 0 else DIRECTION_INCREASE
+
+
+def _usd_m_text(value: Decimal) -> str:
+    """A USD-millions amount for a note: 2100 -> 'USD 2,100.00 million'."""
+    return f"USD {Decimal(q2(value)):,.2f} million"
+
+
+def _multiple_beyond_limit(reading: Reading | None) -> Decimal | None:
+    """How many times its stated move a scaled figure is stretched, when that is more than 2x; otherwise None."""
+    if reading is None or reading.method != METHOD_SCALED or reading.multiplier is None:
+        return None
+    multiple = abs(reading.multiplier)
+    return multiple if multiple > EXTRAPOLATION_LIMIT and reading.used[0].impact_m != 0 else None
+
+
+def _unstated_direction(reading: Reading | None) -> bool:
+    """True when a non-zero figure rests on the assumption that the opposite move has the opposite effect."""
+    return reading is not None and reading.mirrored and reading.value_m != 0
+
+
+def _method_note(label: str, reading: Reading, scenario: str) -> str:
+    """One sentence, in the tool's own words, on how the figure of one factor was obtained.
+
+    ``label`` is "Rate" or "Oil" and ``scenario`` is the scenario move with its unit ("+50 bp").
+    """
+    if reading.method is None:
+        return f"{label}: the scenario does not move this factor, so the figure is zero."
+    first = reading.used[0]
+    if reading.method == METHOD_STATED:
+        return (
+            f"{label}: the filing states this figure for a {first.label} move ({_usd_m_text(first.impact_m)}). "
+            "It is not scaled."
+        )
+    if reading.method == METHOD_DERIVED:
+        return (
+            f"{label}: {_usd_m_text(first.impact_m)} for a {first.label} move is computed from figures the filing "
+            "states. The filing does not state it; see the basis note."
+        )
+    if reading.method == METHOD_INTERPOLATED:
+        second = reading.used[1]
+        between = (
+            f"{label}: interpolated on a straight line between the filing's figures for {first.label} "
+            f"({_usd_m_text(first.impact_m)}) and {second.label} ({_usd_m_text(second.impact_m)})"
+        )
+        return f"{between}, then given the opposite sign for {scenario}." if reading.mirrored else f"{between}, at {scenario}."
+    if reading.multiplier is None:
+        raise ValueError("A scaled figure carries the multiplier it was scaled by.")
+    rounded = q2(reading.multiplier)
+    multiplier = rounded if Decimal(rounded) == reading.multiplier else f"{rounded} (rounded)"
+    source = "the derived figure" if first.derived else "the filing's figure"
+    return f"{label}: {source} for a {first.label} move ({_usd_m_text(first.impact_m)}), scaled by {multiplier} to {scenario}."
+
+
+def _direction_flag(label: str, scenario: str, scenario_is_increase: bool) -> str:
+    """Warning for a figure in a direction of move the filing states no figure for."""
+    moved, stated = ("an increase", "a decrease") if scenario_is_increase else ("a decrease", "an increase")
+    return (
+        f"{label} shock ({scenario}) is {moved}, but the filing states its figure for {stated} only. "
+        f"The figure assumes {moved} has the same effect with the opposite sign."
+    )
+
+
+def _figures_used(reading: Reading | None) -> list[dict[str, Any]]:
+    """The stated point or points behind a figure, for the tool result."""
+    if reading is None:
+        return []
+    return [{"move": point.label, "pre_tax_m": q2(point.impact_m), "derived": point.derived} for point in reading.used]
+
+
+def _multiplier_text(reading: Reading | None) -> str | None:
+    """The multiplier for the tool result: '0.00' when nothing is scaled, None for an interpolated figure."""
+    if reading is None:
+        return "0.00"
+    return q2(reading.multiplier) if reading.multiplier is not None else None
+
+
 def _provenance_entry(
     factor: str,
     info: dict[str, Any],
@@ -314,7 +546,14 @@ def compute_company_shock(
     *,
     source_posture: str,
 ) -> dict[str, Any]:
-    """Scale disclosed sensitivities and convert them to diluted EPS with the issuer's XBRL facts.
+    """Read each disclosed sensitivity at the scenario and convert it to diluted EPS with the issuer's XBRL facts.
+
+    A scenario move for which the filing states a figure returns that figure. A move between
+    two stated moves is interpolated on the straight line between their figures, and any other
+    move is the nearest stated figure scaled to it; scaling to more than 2x the stated move is
+    flagged. A move in a direction for which the filing states no figure uses the stated figure
+    with the opposite sign, and that is flagged as well. ``method_notes`` says which of these
+    applies to each factor.
 
     A sensitivity whose status is not ``income_statement`` (fair-value only, not
     convertible, not quantified, incorporated by reference, or none found) contributes
@@ -329,13 +568,17 @@ def compute_company_shock(
 
     rate_basis = _rate_basis(rate_info)
     rate_disclosed_m = Decimal(str(rate_info["pre_tax_impact_m"])) if rate_basis is not None else Decimal("0")
-    rate_mult = rate_bps / rate_basis if rate_basis else Decimal("0")
-    rate_scaled_m = rate_disclosed_m * rate_mult
+    # No basis, or a zero one, leaves nothing to read a figure from.
+    rate_points = stated_rate_points(rate_info) if rate_basis else []
+    rate_reading = read_stated_points(rate_points, rate_bps) if rate_points else None
+    rate_scaled_m = rate_reading.value_m if rate_reading else Decimal("0")
 
     oil_basis = _oil_basis_pct(oil_info)
     oil_disclosed_m = Decimal(str(oil_info["pre_tax_impact_m"])) if oil_basis is not None else Decimal("0")
-    oil_mult = _oil_multiplier(oil_info, oil_pct) if oil_basis else Decimal("0")
-    oil_scaled_m = oil_disclosed_m * oil_mult
+    oil_points = stated_oil_points(oil_info) if oil_basis else []
+    # A fuel scenario is measured in multiples of the stated basis, computed without rounding the percent basis.
+    oil_reading = read_stated_points(oil_points, _oil_multiplier(oil_info, oil_pct)) if oil_points else None
+    oil_scaled_m = oil_reading.value_m if oil_reading else Decimal("0")
 
     total_pre_tax_m = rate_scaled_m + oil_scaled_m
     reported_tax_rate = Decimal(str(xbrl["effective_tax_rate"]))
@@ -370,18 +613,33 @@ def compute_company_shock(
             f"{xbrl['diluted_eps']} USD per share, and a percentage of a zero or negative base is not meaningful."
         )
 
-    rate_extrapolated = abs(rate_mult) > EXTRAPOLATION_LIMIT and rate_disclosed_m != 0
-    oil_extrapolated = abs(oil_mult) > EXTRAPOLATION_LIMIT and oil_disclosed_m != 0
+    # How each figure was obtained. Unlike the notes above, these depend on the scenario.
+    rate_scenario, oil_scenario = f"{_signed(rate_bps)} bp", f"{_signed(oil_pct)}%"
+    method_notes: list[str] = []
+    if rate_reading is not None:
+        method_notes.append(_method_note("Rate", rate_reading, rate_scenario))
+    if oil_reading is not None:
+        method_notes.append(_method_note("Oil", oil_reading, oil_scenario))
+
     extrapolation_flags: list[str] = []
-    if rate_extrapolated:
+    rate_multiple = _multiple_beyond_limit(rate_reading)
+    if rate_reading is not None and rate_multiple is not None:
         extrapolation_flags.append(
-            f"Rate shock ({rate_bps:+} bp) exceeds 2x disclosed {rate_basis} bp linear basis ({q2(abs(rate_mult))}x)."
+            f"Rate shock ({rate_bps:+} bp) exceeds 2x disclosed {abs(rate_reading.used[0].move)} bp linear basis "
+            f"({q2(rate_multiple)}x)."
         )
-    if oil_extrapolated and oil_basis is not None:
+    oil_multiple = _multiple_beyond_limit(oil_reading)
+    if oil_multiple is not None and oil_basis is not None:
         extrapolation_flags.append(
             f"Oil shock ({oil_pct:+}%) exceeds 2x disclosed {_oil_basis_label(oil_info, oil_basis)} "
-            f"({q2(abs(oil_mult))}x)."
+            f"({q2(oil_multiple)}x)."
         )
+
+    direction_flags: list[str] = []
+    if _unstated_direction(rate_reading):
+        direction_flags.append(_direction_flag("Rate", rate_scenario, rate_bps > 0))
+    if _unstated_direction(oil_reading):
+        direction_flags.append(_direction_flag("Oil", oil_scenario, oil_pct > 0))
 
     non_comparable_flags: list[str] = []
     coverage_notes: list[str] = []
@@ -426,10 +684,24 @@ def compute_company_shock(
             "oil_basis_unit": oil_info.get("disclosed_basis_unit"),
             "oil_basis_value": oil_info.get("disclosed_basis_value"),
             "oil_reference_price_usd_per_gallon": oil_info.get("reference_price_usd_per_gallon"),
+            # The direction of move the quoted passage states its figure for, the further rate moves the
+            # filing states a figure for, and the directions covered once those are counted.
+            "rate_direction": _quoted_direction(rate_info, rate_points[0].move) if rate_points else None,
+            "rate_other_stated_moves": [
+                {"move_bps": str(Decimal(str(other["move_bps"]))), "pre_tax_m": q2(Decimal(str(other["pre_tax_impact_m"])))}
+                for other in (rate_info.get("other_stated_moves") or [])
+            ]
+            if rate_points
+            else [],
+            "rate_stated_for": _stated_for(rate_points, rate_points[0].move) if rate_points else None,
+            "oil_direction": _quoted_direction(oil_info, oil_basis) if oil_points and oil_basis is not None else None,
+            "oil_stated_for": _stated_for(oil_points, oil_basis) if oil_points and oil_basis is not None else None,
         },
         "scaled_impact": {
-            "rate_multiplier": q2(rate_mult),
-            "oil_multiplier": q2(oil_mult),
+            # Scenario move divided by the stated move the figure is scaled from: 1.00 when the filing
+            # states the move, None when the figure is interpolated between two stated moves.
+            "rate_multiplier": _multiplier_text(rate_reading),
+            "oil_multiplier": _multiplier_text(oil_reading),
             "rate_pre_tax_m": q2(rate_scaled_m),
             "oil_pre_tax_m": q2(oil_scaled_m),
             "total_pre_tax_m": q2(total_pre_tax_m),
@@ -441,10 +713,19 @@ def compute_company_shock(
                 xbrl["effective_tax_rate"] if tax_basis == TAX_BASIS_XBRL_EFFECTIVE else str(tax_rate)
             ),
             "tax_rate_basis": tax_basis,
+            # How each figure was obtained (one of METHODS, or None when the factor has no figure or does
+            # not move), and the stated figure or figures it comes from.
+            "rate_method": rate_reading.method if rate_reading else None,
+            "oil_method": oil_reading.method if oil_reading else None,
+            "rate_figures_used": _figures_used(rate_reading),
+            "oil_figures_used": _figures_used(oil_reading),
         },
         "conversion_notes": conversion_notes,
+        "method_notes": method_notes,
         "extrapolation_warning": len(extrapolation_flags) > 0,
         "extrapolation_flags": extrapolation_flags,
+        "direction_warning": len(direction_flags) > 0,
+        "direction_flags": direction_flags,
         "non_comparable_warning": len(non_comparable_flags) > 0,
         "non_comparable_flags": non_comparable_flags,
         "coverage_notes": coverage_notes,
@@ -639,7 +920,9 @@ def scale_disclosed_sensitivity(
     percent). ``disclosed_pre_tax_impact_m`` is the signed annual pre-tax income
     impact in USD millions. A fair-value or balance-sheet-only disclosure is not an
     income-statement impact: pass ``income_statement_comparable=False`` and no EPS
-    figure is produced.
+    figure is produced. A shock in the opposite direction to the disclosed move is scaled
+    with the opposite sign and carries ``direction_warning``: the caller's passage may state
+    the sensitivity for one direction only.
 
     Raises:
         ValueError: if an input is not a decimal number, the basis is zero, the tax
@@ -668,6 +951,7 @@ def scale_disclosed_sensitivity(
             "after_tax_m": "0.00",
             "eps_delta": "0.0000",
             "extrapolation_warning": False,
+            "direction_warning": False,
             "non_comparable_warning": True,
             "notes": [
                 "The disclosure is a fair-value or balance-sheet sensitivity, not an annual "
@@ -679,6 +963,7 @@ def scale_disclosed_sensitivity(
     after_tax_m = scaled_m * (Decimal("1") - tax_rate)
     eps_delta = after_tax_m / shares_m
     extrapolated = abs(multiplier) > EXTRAPOLATION_LIMIT and disclosed_m != 0
+    opposite_direction = multiplier < 0 and disclosed_m != 0
     notes: list[str] = []
     if tax_rate > USABLE_TAX_RATE_MAX:
         # The caller chose this rate, so it is used as given; the note says why it deserves a second look.
@@ -691,12 +976,19 @@ def scale_disclosed_sensitivity(
         notes.append(
             f"The shock is {q2(abs(multiplier))}x the disclosed basis; linear scaling beyond 2x is an extrapolation."
         )
+    if opposite_direction:
+        notes.append(
+            "The shock is in the opposite direction to the disclosed move. The figure assumes the opposite move has "
+            "the same effect with the opposite sign, which holds only if the passage states the sensitivity for a "
+            "move in either direction."
+        )
     return {
         "multiplier": q2(multiplier),
         "scaled_pre_tax_m": q2(scaled_m),
         "after_tax_m": q2(after_tax_m),
         "eps_delta": q4(eps_delta),
         "extrapolation_warning": extrapolated,
+        "direction_warning": opposite_direction,
         "non_comparable_warning": False,
         "notes": notes,
     }
@@ -755,6 +1047,7 @@ def analyze_book(
         Decimal("0"),
     )
     extrapolation_count = sum(1 for r in holdings_results if r["extrapolation_warning"])
+    direction_count = sum(1 for r in holdings_results if r["direction_warning"])
     non_comparable_count = sum(1 for r in holdings_results if r["non_comparable_warning"])
 
     contagion = traverse_supply_chain_contagion(data, all_company_results, tickers)
@@ -778,6 +1071,7 @@ def analyze_book(
             "aggregate_pre_tax_impact_m": q2(total_pre_tax_m),
             "aggregate_after_tax_impact_m": q2(total_after_tax_m),
             "extrapolation_warning_count": extrapolation_count,
+            "direction_warning_count": direction_count,
             "non_comparable_warning_count": non_comparable_count,
         },
         "holdings": holdings_results,

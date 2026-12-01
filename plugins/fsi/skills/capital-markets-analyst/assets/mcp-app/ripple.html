@@ -725,6 +725,8 @@
     const kpi = (label, value, note, tone) =>
       el("div", { class: "kpi" }, el("div", { class: "label", text: label }), el("div", { class: `value ${tone || ""}`, text: value }), el("div", { class: "note", text: note }));
     const beyond = totals.extrapolation_warning_count;
+    // Holdings whose figure assumes the opposite move has the opposite effect, which the filing does not state.
+    const unstated = totals.direction_warning_count || 0;
     const statutory = view.holdings.filter((h) => h.scaled_impact.tax_rate_basis === "us_federal_statutory_rate" && (h.conversion_notes || []).length).map((h) => h.ticker);
     fill($("kpis"),
       kpi("Pre-tax impact, book total", money(totals.aggregate_pre_tax_impact_m),
@@ -733,7 +735,7 @@
       kpi("After-tax impact, book total", money(totals.aggregate_after_tax_impact_m),
         statutory.length ? `USD millions · ${statutory.join(", ")} at the 21% US statutory rate, see its note` : "USD millions",
         signOf(totals.aggregate_after_tax_impact_m)),
-      kpi("Holdings", String(totals.holdings_count), `${withFigure} with a figure · ${totals.holdings_count - withFigure} without · ${beyond} beyond 2x`),
+      kpi("Holdings", String(totals.holdings_count), `${withFigure} with a figure · ${totals.holdings_count - withFigure} without · ${beyond} beyond 2x${unstated ? ` · ${unstated} direction not stated` : ""}`),
       kpi("Disclosed links", String(graph.edges.length), `${withShare} state a revenue share`),
     );
   }
@@ -867,16 +869,18 @@
   function quoteBlock(text) {
     return text ? el("blockquote", { text: `“${text}”` }) : el("blockquote", { class: "empty", text: "No passage is bundled for this factor." });
   }
-  function factorNotes(holding, prefix) {
-    return [...(holding.coverage_notes || []), ...(holding.basis_notes || [])]
+  // The tool's notes on one factor ("Rate" or "Oil") under the given keys, without the factor prefix.
+  function factorNotes(holding, prefix, keys) {
+    return keys.flatMap((key) => holding[key] || [])
       .filter((note) => note.startsWith(`${prefix}:`)).map((note) => note.slice(prefix.length + 1).trim());
   }
-  function factorBlock(title, prefix, citation, disclosed, multiplier, scaled, holding) {
+  function factorBlock(title, prefix, citation, holding) {
     const status = citation.disclosure_status;
     const block = el("div", { class: "factor" },
       el("div", { class: "factor-head" }, title, el("span", { class: `badge${status === INCOME ? " ok" : ""}`, text: STATUS_LABEL[status] || status })));
-    if (status === INCOME) {
-      block.append(el("div", { class: "scaled", text: `disclosed ${money(disclosed)} × ${multiplier} (rounded) → ${money(scaled)}` }));
+    // The tool says in one sentence whether the figure is the filing's own, scaled, interpolated or derived.
+    for (const method of factorNotes(holding, prefix, ["method_notes"])) {
+      block.append(el("div", { class: "scaled", text: `How this figure was obtained: ${method}` }));
     }
     block.append(el("div", { class: "section", text: citation.filing_section }), quoteBlock(citation.verbatim_quote));
     const supporting = citation.supporting_passages || [];
@@ -886,7 +890,7 @@
         el("ul", {}, supporting.map((passage) => el("li", {}, el("div", { class: "section", text: passage.section }), `“${passage.text}”`)))));
     }
     // Notes are the tool's own words, so they are shown without quotation marks.
-    for (const note of factorNotes(holding, prefix)) block.append(el("div", { class: "note", text: `Tool note: ${note}` }));
+    for (const note of factorNotes(holding, prefix, ["coverage_notes", "basis_notes"])) block.append(el("div", { class: "note", text: `Tool note: ${note}` }));
     return block;
   }
 
@@ -926,7 +930,6 @@
       return;
     }
     const impact = holding.scaled_impact;
-    const basis = holding.disclosed_basis;
     const citationOf = (factor) => holding.provenance.find((entry) => entry.factor === factor);
     const rate = citationOf("interest_rate"), oil = citationOf("commodity_oil");
     const fig = (label, value, tone, sub) =>
@@ -940,9 +943,9 @@
             fig("After-tax impact", money(impact.after_tax_m), signOf(impact.after_tax_m), "USD millions"),
             fig("Diluted EPS change", perShare(impact.eps_delta), signOf(impact.eps_delta), impact.eps_pct_of_fy === null || impact.eps_pct_of_fy === undefined ? "% of FY EPS not meaningful" : signed(impact.eps_pct_of_fy, "% of FY EPS")))
         : el("div", { class: "note", text: "The filing gives no figure that converts to annual earnings, so no impact is computed for this holding. That is not a statement that it has no exposure." }),
-      [...(holding.extrapolation_flags || []), ...(holding.non_comparable_flags || []), ...(holding.conversion_notes || [])].map((flag) => el("div", { class: "flag", text: flag })),
-      factorBlock("Interest rates", "Rate", rate, basis.rate_pre_tax_m, impact.rate_multiplier, impact.rate_pre_tax_m, holding),
-      factorBlock("Oil / jet fuel", "Oil", oil, basis.oil_pre_tax_m, impact.oil_multiplier, impact.oil_pre_tax_m, holding),
+      [...(holding.extrapolation_flags || []), ...(holding.direction_flags || []), ...(holding.non_comparable_flags || []), ...(holding.conversion_notes || [])].map((flag) => el("div", { class: "flag", text: flag })),
+      factorBlock("Interest rates", "Rate", rate, holding),
+      factorBlock("Oil / jet fuel", "Oil", oil, holding),
       el("div", { class: "hash", text: `${rate.source_posture} · excerpt SHA-256 ${rate.sha256}` }),
     );
   }
@@ -950,7 +953,7 @@
   function renderFoot() {
     const governance = state.view.governance;
     $("foot").textContent =
-      `${governance.data_notice} Figures are linear scalings of each issuer's disclosed sensitivity, computed by the tool in decimal arithmetic. ` +
+      `${governance.data_notice} Each figure is the filing's own figure when the filing states one for the scenario move. Otherwise the tool scales or interpolates it from the figures the filing states, in decimal arithmetic. ` +
       `Data as of ${governance.as_of_utc} · packet SHA-256 ${String(governance.packet_sha256).slice(0, 12)}…`;
   }
 

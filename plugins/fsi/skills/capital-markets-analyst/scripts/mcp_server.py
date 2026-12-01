@@ -150,9 +150,11 @@ def show_ripple_graph(
     Returns each holding's scaled pre-tax and after-tax impact in USD millions and its
     diluted EPS change in USD per share, the disclosed customer and supplier links reached
     from the shocked holdings, and the Form 10-K passage, document id and SHA-256 behind
-    every figure and link. Each figure is a linear scaling of the issuer's own disclosed
-    sensitivity, computed in decimal arithmetic; a holding whose filing gives no
-    convertible figure shows 0 and the reason. Use it when the user wants to see or explore
+    every figure and link. A figure is the filing's own figure when the filing states one
+    for the scenario move; otherwise it is scaled or interpolated from the figures the
+    filing states, in decimal arithmetic, with a warning when it is scaled to more than 2x
+    the stated move or the filing states no figure for that direction of move. A holding
+    whose filing gives no convertible figure shows 0 and the reason. Use it when the user wants to see or explore
     a rate or oil shock across a book. Every argument is optional: with none it shows the
     default book at +50 bp and oil +25%. Name the book with book_id or with book_name (its
     display name); an argument this tool does not declare is refused, and a name that fits

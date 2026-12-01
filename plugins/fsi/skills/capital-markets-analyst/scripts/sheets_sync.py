@@ -54,8 +54,10 @@ BOOK_CELL = f"{CONTROL_TAB}!B4"
 MAX_MODEL_ROWS = 200
 MAX_LISTED = 20
 
-# Model tab columns, as written by model_exporter.build_google_sheets_batch_payload: letter -> index in a row.
-INPUT_COLUMNS = {"C": 2, "D": 3, "E": 4, "F": 5, "J": 9, "L": 11, "N": 13, "P": 15}
+# The model tab is read back to this column. The input cells of a row are the ones its grid row lists
+# (model_exporter.build_formula_grid): the fixed ones up to column S, then the further stated rate moves.
+MODEL_LAST_COLUMN = "AZ"
+MODEL_RANGE = f"{MODEL_TAB}!A1:{MODEL_LAST_COLUMN}{MAX_MODEL_ROWS}"
 # Computed columns: letter, index, key in the engine's evaluated row, tolerance for the engine's rounding.
 OUTPUT_COLUMNS: tuple[tuple[str, int, str, Decimal | None], ...] = (
     ("G", 6, "rate_scaled_m", Decimal("0.006")),
@@ -283,6 +285,15 @@ def _cell(row: list[Any], index: int) -> Any:
     return row[index] if index < len(row) else ""
 
 
+def _column_of(cell: str) -> tuple[str, int]:
+    """The column letters of a cell reference and their index in a row: 'C5' -> ('C', 2), 'AA7' -> ('AA', 26)."""
+    letters = cell.rstrip("0123456789")
+    index = 0
+    for letter in letters:
+        index = index * 26 + (ord(letter) - 64)
+    return letters, index - 1
+
+
 def _same_input(sheet_value: Any, filing_value: Any) -> bool:
     """True when an input cell still holds the filing value (an empty cell stands for 'no figure')."""
     if filing_value is None or filing_value == "":
@@ -319,14 +330,14 @@ def reconcile(sheet_rows: list[list[Any]], analysis: dict[str, Any]) -> dict[str
     mismatches: list[dict[str, str]] = []
     matching = 0
     for expected in grid["rows"]:
-        ticker, excel_row = expected["ticker"], expected["excel_row"]
+        ticker = expected["ticker"]
         if ticker not in by_ticker:
             mismatches.append({"ticker": ticker, "cell": MODEL_TAB, "sheet_value": "(row missing)", "engine_value": "holding of the book"})
             continue
         sheet_row_number, row = by_ticker[ticker]
         findings_before = len(edited) + len(mismatches)
-        for letter, index in INPUT_COLUMNS.items():
-            filing_value = expected["inputs"][f"{letter}{excel_row}"]
+        for cell, filing_value in expected["inputs"].items():
+            letter, index = _column_of(cell)
             if not _same_input(_cell(row, index), filing_value):
                 edited.append(
                     {
@@ -425,11 +436,11 @@ def format_requests(tab_ids: dict[str, int], holdings: int) -> list[dict[str, An
     return requests
 
 
-def resize_requests(tab_ids: dict[str, int]) -> list[dict[str, Any]]:
+def resize_requests(tab_ids: dict[str, int], model_columns: int = model_exporter.FIXED_MODEL_COLUMNS) -> list[dict[str, Any]]:
     """Fit the column widths of the two managed tabs to what was written. Display only."""
     return [
         {"autoResizeDimensions": {"dimensions": {"sheetId": tab_ids[tab], "dimension": "COLUMNS", "startIndex": 0, "endIndex": last}}}
-        for tab, last in ((MODEL_TAB, 16), (CONTROL_TAB, 2))
+        for tab, last in ((MODEL_TAB, model_columns), (CONTROL_TAB, 2))
     ]
 
 
@@ -503,8 +514,9 @@ def write_scenario(
     tab_ids = described.get("tab_ids") or {}
     styled = _formatted(client, lambda: format_requests(tab_ids, len(analysis["holdings"])))
     cells_written = _write_blocks(client, data, pace_seconds)
-    formatted = _formatted(client, lambda: resize_requests(tab_ids)) and styled
-    model_rows = client.read([f"{MODEL_TAB}!A1:P{MAX_MODEL_ROWS}"])[0]
+    model_columns = max(len(row) for block in model_blocks for row in block["values"])
+    formatted = _formatted(client, lambda: resize_requests(tab_ids, model_columns)) and styled
+    model_rows = client.read([MODEL_RANGE])[0]
     formula_cells = sum(
         1 for block in data for row in block["values"] for value in row if isinstance(value, str) and value.startswith("=")
     )
@@ -547,7 +559,7 @@ def read_scenario(client: SheetsClient, book_id: str | None = None) -> dict[str,
     described = client.describe()
     if any(tab not in described["tabs"] for tab in MANAGED_TABS):
         raise SheetsError("sheet_has_no_model", "The Sheet does not hold the scenario model yet. Write the model into it first.")
-    control_rows, model_rows = client.read([f"{CONTROL_TAB}!A1:B7", f"{MODEL_TAB}!A1:P{MAX_MODEL_ROWS}"])
+    control_rows, model_rows = client.read([f"{CONTROL_TAB}!A1:B7", MODEL_RANGE])
     rate_bps = _scenario_number(control_rows, 1, RATE_CELL)
     oil_pct = _scenario_number(control_rows, 2, OIL_CELL)
     recorded = str(_cell(control_rows[3], 1)).strip() if len(control_rows) > 3 else ""

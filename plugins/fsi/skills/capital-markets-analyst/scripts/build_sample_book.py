@@ -179,6 +179,7 @@ SENSITIVITIES: dict[str, dict[str, dict[str, Any]]] = {
         "rate": {
             "status": "income_statement",
             "disclosed_basis_bps": "100",
+            "disclosed_direction": "increase",
             "pre_tax_impact_m": "-11",
             "passages": [
                 sent(
@@ -201,6 +202,7 @@ SENSITIVITIES: dict[str, dict[str, dict[str, Any]]] = {
             "disclosed_basis_unit": "usd_per_gallon",
             "disclosed_basis_value": "0.01",
             "reference_price_usd_per_gallon": "2.30",
+            "disclosed_direction": "increase",
             "pre_tax_impact_m": "-40",
             "passages": [
                 sent(
@@ -248,6 +250,7 @@ SENSITIVITIES: dict[str, dict[str, dict[str, Any]]] = {
         "rate": {
             "status": "income_statement",
             "disclosed_basis_bps": "100",
+            "disclosed_direction": "increase",
             "pre_tax_impact_m": "77",
             "components": [
                 {"label": "Interest income on cash, cash equivalents and short-term investments", "amount_m": "140"},
@@ -285,6 +288,7 @@ SENSITIVITIES: dict[str, dict[str, dict[str, Any]]] = {
             "disclosed_basis_unit": "usd_per_barrel",
             "disclosed_basis_value": "1",
             "reference_price_usd_per_gallon": "2.44",
+            "disclosed_direction": "either",
             "pre_tax_impact_m": "-116",
             "passages": [
                 sent(
@@ -440,6 +444,7 @@ SENSITIVITIES: dict[str, dict[str, dict[str, Any]]] = {
         "rate": {
             "status": "income_statement",
             "disclosed_basis_bps": "100",
+            "disclosed_direction": "either",
             "pre_tax_impact_m": "-100",
             "passages": [
                 sent(
@@ -493,6 +498,7 @@ SENSITIVITIES: dict[str, dict[str, dict[str, Any]]] = {
         "rate": {
             "status": "income_statement",
             "disclosed_basis_bps": "100",
+            "disclosed_direction": "increase",
             "pre_tax_impact_m": "-95",
             "passages": [
                 row(
@@ -557,7 +563,15 @@ SENSITIVITIES: dict[str, dict[str, dict[str, Any]]] = {
         "rate": {
             "status": "income_statement",
             "disclosed_basis_bps": "100",
+            "disclosed_direction": "increase",
             "pre_tax_impact_m": "2100",
+            # The same table states a figure for three more parallel shifts. "passage" is the position of
+            # the table row in the passages below; the 2025 column is the first figure, in USD billions.
+            "other_stated_moves": [
+                {"move_bps": "-100", "pre_tax_impact_m": "-2400", "passage": 5, "expect": ["-100 bps shift in rates", "(2.4)"]},
+                {"move_bps": "200", "pre_tax_impact_m": "3700", "passage": 6, "expect": ["+200 bps shift in rates", "3.7"]},
+                {"move_bps": "-200", "pre_tax_impact_m": "-6000", "passage": 7, "expect": ["-200 bps shift in rates", "(6.0)"]},
+            ],
             "passages": [
                 row(["+100 bps shift in rates", "$2.1", "$2.3"], _JPM_EAR_LABEL, *_JPM_EAR),
                 sent(
@@ -581,10 +595,11 @@ SENSITIVITIES: dict[str, dict[str, dict[str, Any]]] = {
             ],
             "expect": ["+100 bps shift in rates", "$2.1", "in billions"],
             "basis_note": (
-                "Earnings-at-risk over the following 12 months for a +100 bps parallel shift ($2.1 billion). "
-                "The same table states different amounts for other shifts (-100 bps: $(2.4) billion; "
-                "+200 bps: $3.7 billion; -200 bps: $(6.0) billion), so linear scaling from the +100 bps row "
-                "does not reproduce them."
+                "Earnings-at-risk over the following 12 months, stated in USD billions for four parallel shifts: "
+                "+100 bps $2.1 billion, -100 bps $(2.4) billion, +200 bps $3.7 billion and -200 bps $(6.0) billion. "
+                "A scenario equal to one of these shifts returns the filing's figure. A scenario between two of "
+                "them is interpolated on the straight line between the two figures, and any other scenario is "
+                "scaled from the nearest stated shift in the same direction."
             ),
         },
         "oil": _OIL_NONE,
@@ -732,6 +747,7 @@ SENSITIVITIES: dict[str, dict[str, dict[str, Any]]] = {
         "rate": {
             "status": "income_statement",
             "disclosed_basis_bps": "100",
+            "disclosed_direction": "increase",
             "pre_tax_impact_m": "-97",
             "passages": [
                 sent(
@@ -1145,6 +1161,74 @@ def resolve_passage(ticker: str, filing: edgar_source.FilingText, spec: dict[str
     return {"kind": spec["kind"], "section": spec["section"], "text": text}
 
 
+def _spec_number(ticker: str, factor: str, what: str, value: Any) -> Decimal:
+    """A number of a spec, or a BuildError that names it."""
+    try:
+        return Decimal(str(value))
+    except ArithmeticError as exc:
+        raise BuildError(f"{ticker}.{factor}: {what} {value!r} is not a number.") from exc
+
+
+def check_direction(ticker: str, factor: str, record: dict[str, Any]) -> None:
+    """An income-statement record names the direction of move its passage states the figure for.
+
+    The basis carries the sign of that move: positive for an increase and for a passage that
+    states a change in either direction, negative for a decrease.
+    """
+    direction = record.get("disclosed_direction")
+    if direction not in fsi_engine.DIRECTIONS:
+        raise BuildError(
+            f"{ticker}.{factor}: disclosed_direction must be one of {', '.join(fsi_engine.DIRECTIONS)}, not {direction!r}."
+        )
+    stated = [record[key] for key in ("disclosed_basis_bps", "disclosed_basis_value") if key in record]
+    if len(stated) != 1:
+        raise BuildError(f"{ticker}.{factor}: an income-statement sensitivity needs exactly one disclosed basis.")
+    basis = _spec_number(ticker, factor, "the disclosed basis", stated[0])
+    if basis == 0 or (basis < 0) != (direction == fsi_engine.DIRECTION_DECREASE):
+        raise BuildError(
+            f"{ticker}.{factor}: a basis of {stated[0]} does not fit the direction {direction!r}. Write the basis "
+            "negative for a decrease and positive otherwise."
+        )
+
+
+def build_other_stated_moves(
+    ticker: str, factor: str, spec: dict[str, Any], passages: list[dict[str, str]]
+) -> list[dict[str, str]]:
+    """Resolve the further rate moves for which the filing states a figure of its own.
+
+    Each spec item gives the move in basis points, the signed annual pre-tax figure in USD
+    millions, the position of the bundled passage that states it and the texts that passage
+    must contain. The stored item carries the passage text, so the figure can be traced without
+    the spec.
+    """
+    if "disclosed_basis_bps" not in spec:
+        raise BuildError(f"{ticker}.{factor}: other_stated_moves needs a basis in basis points.")
+    basis = _spec_number(ticker, factor, "the disclosed basis", spec["disclosed_basis_bps"])
+    taken = {basis}
+    if spec.get("disclosed_direction") == fsi_engine.DIRECTION_EITHER:
+        taken.add(-basis)
+    moves: list[dict[str, str]] = []
+    for item in spec["other_stated_moves"]:
+        what = f"the {item['move_bps']} bp move"
+        move = _spec_number(ticker, factor, "move_bps", item["move_bps"])
+        _spec_number(ticker, factor, f"the figure of {what}", item["pre_tax_impact_m"])
+        if move == 0 or move in taken:
+            raise BuildError(f"{ticker}.{factor}: {what} is zero or is stated twice.")
+        taken.add(move)
+        position = item["passage"]
+        # Passage 0 is the one the basis figure is quoted from; another move is stated somewhere else.
+        if not isinstance(position, int) or not 0 < position < len(passages):
+            raise BuildError(f"{ticker}.{factor}: {what} names passage {position!r}, which is not a supporting passage.")
+        text = passages[position]["text"]
+        if not item.get("expect"):
+            raise BuildError(f"{ticker}.{factor}: {what} needs the texts its passage must contain.")
+        for needle in item["expect"]:
+            if needle not in text:
+                raise BuildError(f"{ticker}.{factor}: {needle!r} is not in the passage of {what}.")
+        moves.append({"move_bps": item["move_bps"], "pre_tax_impact_m": item["pre_tax_impact_m"], "passage": text})
+    return moves
+
+
 def build_sensitivity(ticker: str, factor: str, filing: edgar_source.FilingText) -> dict[str, Any]:
     """Resolve one sensitivity spec into the record stored in the dataset."""
     spec = SENSITIVITIES[ticker][factor]
@@ -1166,10 +1250,14 @@ def build_sensitivity(ticker: str, factor: str, filing: edgar_source.FilingText)
             "disclosed_basis_unit",
             "disclosed_basis_value",
             "reference_price_usd_per_gallon",
+            "disclosed_direction",
             "pre_tax_impact_m",
         ):
             if key in spec:
                 record[key] = spec[key]
+        check_direction(ticker, factor, record)
+        if "other_stated_moves" in spec:
+            record["other_stated_moves"] = build_other_stated_moves(ticker, factor, spec, passages)
         if "components" in spec:
             total = sum((Decimal(item["amount_m"]) for item in spec["components"]), Decimal("0"))
             if total != Decimal(spec["pre_tax_impact_m"]):

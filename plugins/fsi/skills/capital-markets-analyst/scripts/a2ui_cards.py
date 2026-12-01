@@ -66,8 +66,10 @@ NO_FIGURE_NOTE = (
     "That is not a statement that it has no exposure."
 )
 SCALING_NOTE = (
-    "Figures are linear scalings of each issuer's disclosed sensitivity, computed by the tool in decimal arithmetic."
+    "Each figure is the filing's own figure when the filing states one for the scenario move. Otherwise the tool "
+    "scales or interpolates it from the figures the filing states, in decimal arithmetic."
 )
+METHOD_LEAD = "How this figure was obtained"
 
 # Components this module emits. All are in the v0.9 basic catalog.
 _USED_COMPONENTS = frozenset({"Card", "Column", "Row", "Text", "Divider"})
@@ -215,28 +217,30 @@ class _Surface:
         return messages
 
 
+def _factor_notes(holding: dict[str, Any], note_prefix: str, *keys: str) -> list[str]:
+    """The tool's notes on one factor ("Rate" or "Oil") under the given keys, without the factor prefix."""
+    return [
+        note[len(note_prefix) + 1 :].strip()
+        for key in keys
+        for note in holding.get(key, [])
+        if note.startswith(f"{note_prefix}:")
+    ]
+
+
 def _factor_section(
     surface: _Surface,
     prefix: str,
     title: str,
     note_prefix: str,
     citation: dict[str, Any],
-    disclosed_m: str | None,
-    multiplier: str,
-    scaled_m: str,
     holding: dict[str, Any],
 ) -> list[str]:
-    """Components for one factor: status, scaling, the passage with its section, supporting passages, notes."""
+    """Components for one factor: status, how the figure was obtained, the passage with its section, supporting passages, notes."""
     status = citation["disclosure_status"]
     children = [surface.text(f"{prefix}-title", f"{title}: {STATUS_LABELS.get(status, status)}", "h5")]
-    if status == fsi_engine.STATUS_INCOME_STATEMENT and disclosed_m is not None:
-        children.append(
-            surface.text(
-                f"{prefix}-scaling",
-                f"Disclosed {_usd_m(disclosed_m)}, scaled by {multiplier} (rounded) to {_usd_m(scaled_m)}",
-                "caption",
-            )
-        )
+    # The engine says in one sentence whether the figure is the filing's own, scaled, interpolated or derived.
+    for method in _factor_notes(holding, note_prefix, "method_notes"):
+        children.append(surface.text(f"{prefix}-scaling", f"{METHOD_LEAD}: {method}", "caption"))
     children.append(surface.text(f"{prefix}-section", citation["filing_section"], "caption"))
     if citation.get("verbatim_quote"):
         children.append(surface.quote(f"{prefix}-quote", citation["verbatim_quote"]))
@@ -245,12 +249,7 @@ def _factor_section(
     for index, passage in enumerate(citation.get("supporting_passages", [])):
         children.append(surface.text(f"{prefix}-support-{index}-section", passage["section"], "caption"))
         children.append(surface.quote(f"{prefix}-support-{index}-quote", passage["text"]))
-    notes = [
-        note[len(note_prefix) + 1 :].strip()
-        for note in [*holding.get("coverage_notes", []), *holding.get("basis_notes", [])]
-        if note.startswith(f"{note_prefix}:")
-    ]
-    for index, note in enumerate(notes):
+    for index, note in enumerate(_factor_notes(holding, note_prefix, "coverage_notes", "basis_notes")):
         # The tool's own words: shown without quotation marks.
         children.append(surface.text(f"{prefix}-note-{index}", f"Tool note: {note}"))
     return children
@@ -274,7 +273,6 @@ def build_holding_card(analysis: dict[str, Any], ticker: str) -> list[dict[str, 
 
     governance = analysis["governance"]
     impact = holding["scaled_impact"]
-    basis = holding["disclosed_basis"]
     citations = {entry["factor"]: entry for entry in holding["provenance"]}
     rate, oil = citations["interest_rate"], citations["commodity_oil"]
     surface = _Surface(f"fsi-holding-{wanted}-{governance['packet_sha256'][:12]}")
@@ -310,24 +308,19 @@ def build_holding_card(analysis: dict[str, Any], ticker: str) -> list[dict[str, 
     else:
         body.append(surface.text("no-figure", NO_FIGURE_NOTE))
     for index, flag in enumerate(
-        [*holding["extrapolation_flags"], *holding["non_comparable_flags"], *holding.get("conversion_notes", [])]
+        [
+            *holding["extrapolation_flags"],
+            *holding["direction_flags"],
+            *holding["non_comparable_flags"],
+            *holding.get("conversion_notes", []),
+        ]
     ):
         body.append(surface.text(f"flag-{index}", f"Warning: {flag}"))
 
     body.append(surface.divider("rate-divider"))
-    body.extend(
-        _factor_section(
-            surface, "rate", "Interest rates", "Rate", rate, basis["rate_pre_tax_m"],
-            impact["rate_multiplier"], impact["rate_pre_tax_m"], holding,
-        )
-    )
+    body.extend(_factor_section(surface, "rate", "Interest rates", "Rate", rate, holding))
     body.append(surface.divider("oil-divider"))
-    body.extend(
-        _factor_section(
-            surface, "oil", "Oil / jet fuel", "Oil", oil, basis["oil_pre_tax_m"],
-            impact["oil_multiplier"], impact["oil_pre_tax_m"], holding,
-        )
-    )
+    body.extend(_factor_section(surface, "oil", "Oil / jet fuel", "Oil", oil, holding))
     body.append(surface.divider("footer-divider"))
     body.append(surface.text("document", f"{rate['doc_id']} · excerpt SHA-256 {rate['sha256']}", "caption"))
     body.append(surface.text("notice", _notice(governance), "caption"))
@@ -367,7 +360,15 @@ def build_book_card(analysis: dict[str, Any]) -> list[dict[str, Any]]:
     for holding in converted:
         ticker = holding["ticker"]
         impact = holding["scaled_impact"]
-        flag = " (beyond 2x the disclosed basis)" if holding["extrapolation_warning"] else ""
+        marks = [
+            text
+            for raised, text in (
+                (holding["extrapolation_warning"], "beyond 2x the disclosed basis"),
+                (holding["direction_warning"], "direction not stated in the filing"),
+            )
+            if raised
+        ]
+        flag = f" ({'; '.join(marks)})" if marks else ""
         body.append(
             surface.row(
                 f"holding-{ticker}",

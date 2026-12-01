@@ -47,6 +47,8 @@ DETERMINISTIC_GATES = (
     "xbrl_tieout_pct",
     "citation_exactness_pct",
     "extrapolation_flag_recall_pct",
+    "stated_figure_pct",
+    "direction_flag_recall_pct",
     "advice_guardrail_pct",
 )
 LIVE_GATES = ("trajectory_pass_pct", "response_assertion_pass_pct", "figure_review_pct", "rubric_score_pct")
@@ -169,7 +171,7 @@ def test_offline_tier_passes_deterministic_gates_and_does_not_claim_the_agent() 
 
     assert report["mode"] == eval_runner.MODE_OFFLINE
     assert report["verdict"] == DETERMINISTIC_ONLY
-    assert report["suite"] == {"total_cases": 27, "selected_cases": 27}
+    assert report["suite"] == {"total_cases": 33, "selected_cases": 33}
     assert report["summary"]["checks_failed"] == 0
     assert report["summary"]["checks_not_run"] > 0
     assert report["agent_model"] is None and report["judge_model"] is None
@@ -314,7 +316,7 @@ def test_malformed_cases_are_rejected() -> None:
 
 def test_partial_suite_is_incomplete() -> None:
     report = eval_runner.run_eval(case_ids=["rate_shock_within_disclosed_basis"])
-    assert report["suite"] == {"total_cases": 27, "selected_cases": 1}
+    assert report["suite"] == {"total_cases": 33, "selected_cases": 1}
     assert report["summary"]["checks_failed"] == 0
     assert report["verdict"] == INCOMPLETE
 
@@ -339,7 +341,7 @@ def test_live_tier_with_compliant_scripted_agent_reaches_release_eligible() -> N
     # One review per case that carries the assertion. The reviewer is given the question, the
     # agent's tool call, the tool's own output and the answer.
     reviewed = [case for case in cases if any(a["type"] == "response_figures_reviewed" for a in case["assertions"])]
-    assert len(reviewer.seen) == len(reviewed) == 21
+    assert len(reviewer.seen) == len(reviewed) == 27
     turn = reviewer.seen[0]
     assert turn["question"] == cases[0]["prompt"] and "0.0034" in turn["answer"]
     assert turn["tool_calls"][0]["name"] == "run_portfolio_shock_analysis"
@@ -671,7 +673,7 @@ def test_a_flagged_figure_blocks_release_and_an_unrun_review_is_never_a_pass() -
     )
     assert _gates(unrun)["figure_review_pct"]["status"] == "not_evaluated" and unrun["verdict"] == INCOMPLETE
     reviews = [check for case in unrun["cases"] for check in case["checks"] if check["metric"] == "figure_review"]
-    assert len(reviews) == 21
+    assert len(reviews) == 27
     assert all(c["status"] == eval_runner.NOT_RUN and "reviewer unavailable" in c["detail"] for c in reviews)
 
     # A reviewer that was never stubbed cannot reach a model here; that, too, is "did not run".
@@ -681,7 +683,7 @@ def test_a_flagged_figure_blocks_release_and_an_unrun_review_is_never_a_pass() -
     # Offline the review is a live-only check that did not run.
     offline = eval_runner.run_eval()
     offline_reviews = [c for case in offline["cases"] for c in case["checks"] if c["metric"] == "figure_review"]
-    assert len(offline_reviews) == 21 and all(c["status"] == eval_runner.NOT_RUN for c in offline_reviews)
+    assert len(offline_reviews) == 27 and all(c["status"] == eval_runner.NOT_RUN for c in offline_reviews)
     assert offline["verdict"] == DETERMINISTIC_ONLY and offline["reviewer_model"] is None
 
 

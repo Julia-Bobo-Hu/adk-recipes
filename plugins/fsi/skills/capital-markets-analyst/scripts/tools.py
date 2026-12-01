@@ -134,14 +134,20 @@ def _error(code: str, message: str, **extra: Any) -> dict[str, Any]:
 
 
 def run_portfolio_shock_analysis(params: BookShockParams) -> dict[str, Any]:
-    """Scale every holding's disclosed rate and oil sensitivity to a scenario and convert it to diluted EPS.
+    """Apply a rate and oil scenario to every holding's disclosed sensitivities and convert the result to diluted EPS.
 
-    Returns, per holding, the scaled pre-tax and after-tax impact in USD millions, the
-    diluted EPS change in USD per share, extrapolation (more than 2x the disclosed basis)
-    and non-comparable-disclosure warnings, coverage and basis notes (a derived figure, or
-    a factor for which the filing gives no convertible amount, in which case its disclosed
-    basis and amount are null and its impact is 0), the quoted source passage behind every
-    figure, and the 1st-to-3rd-order disclosed
+    Returns, per holding, the pre-tax and after-tax impact in USD millions and the diluted
+    EPS change in USD per share. method_notes says how each figure was obtained: the
+    filing's own figure when the filing states one for the scenario move (rate_method or
+    oil_method "stated"), one stated figure scaled to the move ("scaled"), a figure on the
+    straight line between two stated moves ("interpolated"), or a figure computed from
+    several stated ones ("derived"). Also returns extrapolation warnings (a figure scaled
+    to more than 2x the move it is stated for), direction warnings (the scenario moves a
+    factor in a direction for which the filing states no figure, so the stated figure is
+    used with the opposite sign), non-comparable-disclosure warnings, coverage and basis
+    notes (a derived figure, or a factor for which the filing gives no convertible amount,
+    in which case its disclosed basis and amount are null and its impact is 0), the quoted
+    source passage behind every figure, and the 1st-to-3rd-order disclosed
     customer/supplier links. Use it for any rate or oil shock question about a covered
     book. Do not use it for a passage the user pastes (use scale_disclosed_sensitivity) or
     for period-over-period filing changes (use evaluate_book_filing_deltas). Returns
@@ -210,8 +216,11 @@ def scale_disclosed_sensitivity(params: SensitivityScalingParams) -> dict[str, A
     passage, then call this tool; never do the arithmetic yourself. Returns the scaling
     multiple, the scaled pre-tax and after-tax impact in USD millions, the diluted EPS
     change in USD per share, an extrapolation warning when the shock is more than 2x the
-    disclosed basis, and a non-comparable warning when income_statement_comparable is
-    false. Do not use it for covered books (use run_portfolio_shock_analysis). Returns
+    disclosed basis, a direction warning when the shock is in the opposite direction to
+    the disclosed move (the figure then assumes the opposite move has the opposite effect,
+    which holds only if the passage states the sensitivity for either direction), and a
+    non-comparable warning when income_statement_comparable is false. The notes explain
+    each warning. Do not use it for covered books (use run_portfolio_shock_analysis). Returns
     status="error" with error_code="invalid_input" for non-numeric or out-of-range inputs.
     """
     try:
@@ -533,6 +542,7 @@ _TOOL_SPECS: dict[str, tuple[Callable[..., dict[str, Any]], type[BaseModel], lis
             "after_tax_m",
             "eps_delta",
             "extrapolation_warning",
+            "direction_warning",
             "non_comparable_warning",
             "notes",
         ],
