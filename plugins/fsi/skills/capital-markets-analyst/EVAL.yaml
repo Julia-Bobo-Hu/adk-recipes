@@ -1103,7 +1103,8 @@ cases:
       tool: scale_disclosed_sensitivity
       args:
         disclosed_basis: '100'
-        disclosed_pre_tax_impact_m: '2100'
+        disclosed_pre_tax_impact: '2.1'
+        disclosed_impact_unit: billions
         scenario_shock: '50'
         effective_tax_rate: '0.214'
         diluted_shares_m: '2845'

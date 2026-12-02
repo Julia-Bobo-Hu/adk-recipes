@@ -183,8 +183,11 @@ async def _run_plugin_agent(args: argparse.Namespace, pending: list[dict[str, An
     from scripts import agent as agent_module  # noqa: PLC0415
     from scripts import answer_review, eval_runner  # noqa: PLC0415
 
-    # Built without the second-model review: the key scores the agent's own final line.
-    agent = agent_module.build_root_agent(args.model, review=False)
+    # Built without the second-model review: the key scores the agent's own final line. Built without the
+    # opt-in live-lookup tools: the agent is asked on the bundled data only.
+    agent = agent_module.build_root_agent(
+        args.model, review=False, filing_text=False, ltm_financials=False, market_data=False
+    )
     gate = asyncio.Semaphore(args.workers)
 
     async def ask(question: dict[str, Any], tool_calls: list[str]) -> str:

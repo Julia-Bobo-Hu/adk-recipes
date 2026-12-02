@@ -576,6 +576,17 @@ def computed_metrics(record: dict[str, Any], end: str, prior_end: str | None) ->
     return values, reasons
 
 
+_ACCESSION_RE = re.compile(r"^\d{10}-\d{2}-\d{6}$")
+
+
+def _filing_view(cik: str, accession: str, entry: dict[str, Any]) -> dict[str, Any]:
+    """Copy a filing entry and attach its SEC EDGAR archive index URL when CIK and accession are valid."""
+    view = dict(entry)
+    if "url" not in view and str(cik).isdigit() and _ACCESSION_RE.match(accession):
+        view["url"] = edgar_source.filing_index_url(cik, accession)
+    return view
+
+
 def company_view(record: dict[str, Any], *, years: int = MAX_VIEW_YEARS, origin: str) -> dict[str, Any]:
     """What the agent tool returns for one company: reported values, computed metrics and sources."""
     all_years = record["fiscal_years"]
@@ -613,7 +624,10 @@ def company_view(record: dict[str, Any], *, years: int = MAX_VIEW_YEARS, origin:
         "retrieved_at_utc": record["retrieved_at_utc"],
         "facts_sha256": record["facts_sha256"],
         "tags": {key: entry["tag"] for key, entry in record["items"].items()},
-        "filings": {accession: record["filings"][accession] for accession in sorted(cited)},
+        "filings": {
+            accession: _filing_view(record["cik"], accession, record["filings"][accession])
+            for accession in sorted(cited)
+        },
         "fiscal_years": shown,
     }
 

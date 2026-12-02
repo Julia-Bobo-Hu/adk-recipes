@@ -514,6 +514,21 @@ def _multiplier_text(reading: Reading | None) -> str | None:
     return q2(reading.multiplier) if reading.multiplier is not None else None
 
 
+def _rest_text(total: Decimal, part: Decimal) -> str:
+    """The rounded total less the rounded part, so that the part and the rest add up to the total as shown."""
+    return q2(Decimal(q2(total)) - Decimal(q2(part)))
+
+
+def filing_link(company: dict[str, Any] | None) -> dict[str, str]:
+    """Where to open the filing a company's passages come from: ``url`` and ``accession_number``.
+
+    Both are read from the dataset's ``filing`` record, which exists only for data fetched from
+    SEC EDGAR. A dataset without it yields an empty dict: no address is ever constructed here.
+    """
+    filing = (company or {}).get("filing") or {}
+    return {key: str(filing[key]) for key in ("url", "accession_number") if filing.get(key)}
+
+
 def _provenance_entry(
     factor: str,
     info: dict[str, Any],
@@ -521,8 +536,12 @@ def _provenance_entry(
     doc_id: str,
     sha256: str,
     source_posture: str,
+    link: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Citation for one sensitivity. No ``verbatim_quote`` key means the filing gave no passage."""
+    """Citation for one sensitivity. No ``verbatim_quote`` key means the filing gave no passage.
+
+    ``link`` is ``filing_link`` of the issuer; its ``url`` and ``accession_number`` are added when present.
+    """
     entry: dict[str, Any] = {
         "factor": factor,
         "doc_id": doc_id,
@@ -530,6 +549,7 @@ def _provenance_entry(
         "filing_section": info["section"],
         "disclosure_status": info.get("status", STATUS_INCOME_STATEMENT),
         "source_posture": source_posture,
+        **(link or {}),
     }
     passages = sensitivity_passages(info)
     if passages:
@@ -584,6 +604,13 @@ def compute_company_shock(
     reported_tax_rate = Decimal(str(xbrl["effective_tax_rate"]))
     tax_rate, tax_basis = conversion_tax_rate(reported_tax_rate)
     after_tax_m = total_pre_tax_m * (Decimal("1") - tax_rate)
+    # The part of the total that the filing states for exactly this move (method "stated"), apart from
+    # the part this tool obtained by scaling, interpolating or deriving. Both use the same tax rate.
+    stated_pre_tax_m = sum(
+        (reading.value_m for reading in (rate_reading, oil_reading) if reading and reading.method == METHOD_STATED),
+        Decimal("0"),
+    )
+    stated_after_tax_m = stated_pre_tax_m * (Decimal("1") - tax_rate)
 
     diluted_shares_m = Decimal(str(xbrl["diluted_shares_m"]))
     baseline_eps = Decimal(str(xbrl["diluted_eps"]))
@@ -655,6 +682,7 @@ def compute_company_shock(
 
     doc_id = company["filing_doc_id"]
     sha256 = company["excerpt_sha256"]
+    link = filing_link(company)
     if oil_basis is None:
         oil_basis_text = None
     elif oil_info.get("disclosed_basis_pct") is not None:
@@ -706,6 +734,14 @@ def compute_company_shock(
             "oil_pre_tax_m": q2(oil_scaled_m),
             "total_pre_tax_m": q2(total_pre_tax_m),
             "after_tax_m": q2(after_tax_m),
+            # The total in two parts: what the filing states for exactly this move (a factor whose method
+            # is "stated"), and what this tool estimated (scaled, interpolated or derived, including a
+            # figure given the opposite sign for an unstated direction). The estimated part is the rest of
+            # the rounded total, so the two parts add up to the total as shown.
+            "stated_pre_tax_m": q2(stated_pre_tax_m),
+            "estimated_pre_tax_m": _rest_text(total_pre_tax_m, stated_pre_tax_m),
+            "stated_after_tax_m": q2(stated_after_tax_m),
+            "estimated_after_tax_m": _rest_text(after_tax_m, stated_after_tax_m),
             "eps_delta": q4(eps_delta),
             "eps_pct_of_fy": q2(eps_pct_of_fy) if eps_pct_of_fy is not None else None,
             # The rate that entered the after-tax figure: the XBRL effective rate as filed, or the statutory rate.
@@ -731,8 +767,12 @@ def compute_company_shock(
         "coverage_notes": coverage_notes,
         "basis_notes": basis_notes,
         "provenance": [
-            _provenance_entry("interest_rate", rate_info, doc_id=doc_id, sha256=sha256, source_posture=source_posture),
-            _provenance_entry("commodity_oil", oil_info, doc_id=doc_id, sha256=sha256, source_posture=source_posture),
+            _provenance_entry(
+                "interest_rate", rate_info, doc_id=doc_id, sha256=sha256, source_posture=source_posture, link=link
+            ),
+            _provenance_entry(
+                "commodity_oil", oil_info, doc_id=doc_id, sha256=sha256, source_posture=source_posture, link=link
+            ),
         ],
     }
 
@@ -850,6 +890,7 @@ def _format_graph_edge(
             "filing_section": edge["section"],
             "verbatim_quote": edge["verbatim_quote"],
             "source_posture": source_posture,
+            **filing_link(companies.get(doc_ticker)),
         },
     }
 
@@ -903,6 +944,49 @@ FROM GRAPH_TABLE (
   )
 )
 ORDER BY shocked_ticker, hop2_ticker, hop3_ticker;"""
+
+
+# Units in which a passage may state a USD amount, each as a multiple of one USD million.
+AMOUNT_UNITS: dict[str, Decimal] = {
+    "dollars": Decimal("0.000001"),
+    "thousands": Decimal("0.001"),
+    "millions": Decimal("1"),
+    "billions": Decimal("1000"),
+}
+_GROUPED_AMOUNT_RE = re.compile(r"^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?$")
+
+
+def plain_decimal_text(value: Decimal) -> str:
+    """A Decimal without exponent or trailing zeros: 2100.0 -> '2100', 1.250 -> '1.25'."""
+    return format(value.normalize(), "f") if value != 0 else "0"
+
+
+def usd_millions(amount: str, unit: str) -> Decimal:
+    """Convert a USD amount written in ``unit`` to USD millions, exactly.
+
+    ``amount`` is the number as a passage writes it ('2.1', '-350', '1,250'); a comma is accepted
+    only as a thousands separator that groups the digits in threes. ``unit`` is one of
+    ``AMOUNT_UNITS``, in the singular or the plural ('billion' or 'billions').
+
+    Raises:
+        ValueError: if the unit is not known or the amount is not a finite decimal number.
+    """
+    key = str(unit).strip().lower()
+    key = key if key.endswith("s") else f"{key}s"
+    if key not in AMOUNT_UNITS:
+        raise ValueError(f"disclosed_impact_unit must be one of {', '.join(AMOUNT_UNITS)}; got {str(unit)[:40]!r}.")
+    text = str(amount).strip()
+    if _GROUPED_AMOUNT_RE.match(text):
+        text = text.replace(",", "")
+    try:
+        value = Decimal(text)
+    except InvalidOperation as exc:
+        raise ValueError(
+            "disclosed_pre_tax_impact must be a plain decimal number as the passage writes it, e.g. '2.1' or '-350'."
+        ) from exc
+    if not value.is_finite():
+        raise ValueError("disclosed_pre_tax_impact must be a finite number.")
+    return value * AMOUNT_UNITS[key]
 
 
 def scale_disclosed_sensitivity(
@@ -1050,6 +1134,17 @@ def analyze_book(
     direction_count = sum(1 for r in holdings_results if r["direction_warning"])
     non_comparable_count = sum(1 for r in holdings_results if r["non_comparable_warning"])
 
+    def book_sum(field: str) -> str:
+        """Sum of one per-holding figure as shown, so the book figures add up from the holding rows."""
+        return q2(sum((Decimal(r["scaled_impact"][field]) for r in holdings_results), Decimal("0")))
+
+    # Which holdings stand behind each part of the totals. A holding with one factor stated and the other
+    # estimated counts in both; a holding with no method for either factor adds nothing in this scenario.
+    methods = [(r["scaled_impact"]["rate_method"], r["scaled_impact"]["oil_method"]) for r in holdings_results]
+    stated_holdings = sum(1 for pair in methods if METHOD_STATED in pair)
+    estimated_holdings = sum(1 for pair in methods if any(m is not None and m != METHOD_STATED for m in pair))
+    no_figure_holdings = sum(1 for pair in methods if pair == (None, None))
+
     contagion = traverse_supply_chain_contagion(data, all_company_results, tickers)
 
     core_summary = {
@@ -1070,6 +1165,16 @@ def analyze_book(
             "holdings_count": len(tickers),
             "aggregate_pre_tax_impact_m": q2(total_pre_tax_m),
             "aggregate_after_tax_impact_m": q2(total_after_tax_m),
+            # The aggregate in two parts, which add up to it as shown: figures the filings state for
+            # exactly the scenario move, and figures this tool estimated (scaled, interpolated or derived).
+            # Only the stated part may be called the filings' own figure.
+            "stated_pre_tax_impact_m": book_sum("stated_pre_tax_m"),
+            "estimated_pre_tax_impact_m": book_sum("estimated_pre_tax_m"),
+            "stated_after_tax_impact_m": book_sum("stated_after_tax_m"),
+            "estimated_after_tax_impact_m": book_sum("estimated_after_tax_m"),
+            "holdings_with_stated_figure_count": stated_holdings,
+            "holdings_with_estimated_figure_count": estimated_holdings,
+            "holdings_without_figure_count": no_figure_holdings,
             "extrapolation_warning_count": extrapolation_count,
             "direction_warning_count": direction_count,
             "non_comparable_warning_count": non_comparable_count,

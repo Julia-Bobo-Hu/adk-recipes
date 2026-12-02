@@ -46,7 +46,10 @@ import yaml  # noqa: E402
 
 from scripts import (  # noqa: E402
     answer_review,
+    filing_text,
     fsi_engine,
+    ltm_financials,
+    market_data,
     record_decision,
     reported_financials,
     sec_lookup,
@@ -962,17 +965,29 @@ def _model_label(model: Any) -> str:
 
 @contextlib.contextmanager
 def bundled_data_only() -> Iterator[None]:
-    """Switch SEC EDGAR lookups off, point the company store at an empty directory and configure no Google Sheet.
+    """Switch SEC EDGAR and FRED lookups off, point local stores at an empty directory and configure no Google Sheet.
 
     ``get_reported_financials`` then answers from the bundle alone, whatever the
     environment allows and whatever this machine has stored, and the Sheet tools answer
     "not configured": an evaluation never writes to a spreadsheet.
     """
-    names = (sec_lookup.LIVE_LOOKUP_ENV, sec_lookup.STORE_DIR_ENV, sheets_sync.SHEET_ID_ENV)
+    names = (
+        sec_lookup.LIVE_LOOKUP_ENV,
+        sec_lookup.STORE_DIR_ENV,
+        filing_text.FILING_STORE_ENV,
+        ltm_financials.LTM_STORE_DIR_ENV,
+        market_data.MARKET_LIVE_LOOKUP_ENV,
+        market_data.MARKET_STORE_ENV,
+        sheets_sync.SHEET_ID_ENV,
+    )
     saved = {name: os.environ.get(name) for name in names}
     with tempfile.TemporaryDirectory() as empty_store:
         os.environ[sec_lookup.LIVE_LOOKUP_ENV] = "false"
         os.environ[sec_lookup.STORE_DIR_ENV] = empty_store
+        os.environ[filing_text.FILING_STORE_ENV] = empty_store
+        os.environ[ltm_financials.LTM_STORE_DIR_ENV] = empty_store
+        os.environ[market_data.MARKET_LIVE_LOOKUP_ENV] = "false"
+        os.environ[market_data.MARKET_STORE_ENV] = empty_store
         os.environ.pop(sheets_sync.SHEET_ID_ENV, None)
         try:
             yield
@@ -1062,7 +1077,10 @@ def _run_eval(
             if agent is None:
                 from scripts import agent as agent_module
 
-                agent = agent_module.build_root_agent(review=False)
+                # The evaluated agent has the ten evaluated tools, whatever the environment switches on.
+                agent = agent_module.build_root_agent(
+                    review=False, filing_text=False, ltm_financials=False, market_data=False
+                )
             if judge is None:
                 judge = GeminiRubricJudge()
             if reviewer is None:

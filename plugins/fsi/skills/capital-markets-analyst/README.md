@@ -16,6 +16,7 @@ A dedicated **SEC Form 10-K & XBRL** skill in the `fsi` Agent Plugin for equity 
 8. **Chat surfaces (MCP App & A2UI).** The same analysis as an interactive SEP-1865 MCP App (`stdio` for IDEs and Streamable HTTP `/mcp` on Cloud Run for Gemini Enterprise, with in-widget Google Sheet sync) and as A2UI v0.9 cards. See [Chat surfaces](#chat-surfaces-mcp-app-and-a2ui-cards).
 9. **Google Sheet link (optional).** Writes the same live-formula scenario model, or the reported figures of up to six companies, into one configured Google Sheet, reads back the scenario an analyst sets there, and checks what the Sheet computed against Python. The workstation shows the Sheet in a fifth tab. See [Google Sheet](#google-sheet-optional).
 10. **Answer key.** `scripts/answer_key.py` builds 173 questions whose right answer is known from the bundled records, among them every rate and fuel move a filing states a figure for and the opposite direction where it states none, and scores the one final figure of a reply in code. It can be put to this agent, to a model with or without web search, or by hand to another product. See [Answer key](#answer-key).
+11. **Filing text (optional, off by default).** With SEC EDGAR lookups switched on, the agent can list a company's annual reports and read any part of one: an item of the form, or the passages that hold the words of a query. Each document is fetched once and stored with its URL, retrieval time and SHA-256, and it is read as lines in which a table row keeps its cells apart. The agent quotes what it read and links the filing. This reading is outside the evaluation. See [Filing text](#filing-text-optional).
 
 ## Sample data
 
@@ -79,6 +80,34 @@ Rebuild the bundled figures, or check that the file matches a fresh build:
 ```bash
 python3 scripts/reported_financials.py --cache-dir ./.edgar_cache                     # fetches SEC company facts, then writes the file
 python3 scripts/reported_financials.py --cache-dir ./.edgar_cache --offline --check   # no network; fails if the file differs
+```
+
+## Filing text and LTM financials (optional)
+
+Off by default. With `FSI_SEC_LIVE_LOOKUP=true` and `SEC_EDGAR_USER_AGENT` set, the agent is built with three more tools — `find_filings`, `read_filing_text` and `get_ltm_financials` — and their rules (`FILING_TEXT_INSTRUCTION` and `LTM_INSTRUCTION` in `scripts/agent.py`). Without the switch the agent has its ten evaluated tools and its evaluated instruction, unchanged.
+
+- **What filing text reads.** A company's annual reports (Form 10-K, 10-KT and their amendments) as SEC's index of its recent filings lists them, and the primary document of one of them. Three kinds of SEC URL are read: the list of company tickers, the company's submissions index and the document.
+- **What is kept.** The document as SEC returned it, under `_output/filing_store/<TICKER>/` (`FSI_FILING_STORE_DIR`), with its URL, retrieval time and SHA-256. It is read from there afterwards, also with lookups off, and refused if its bytes no longer match the hash. The index of filings is asked for again after a day.
+- **The text.** `scripts/filing_text.py` turns the document into lines: one per block of the document, and one per table row with the row's cells joined by ` | `, as in the bundled passages. Offsets count characters of that text.
+- **Reading.** By item of the form (`section="1A"`), about 6,000 characters at a time with `next_offset` to read on; or by `query`, which returns up to three passages that hold most of the query's words. An item is located by its heading line after the table of contents.
+- **Checking a quotation.** `filing_text.quote_is_in_text(filing_text.stored_reading_text(ticker, accession_number), quote)` says whether a quotation occurs in the stored text. Nothing calls it during a chat.
+- **Trailing twelve months (`scripts/ltm_financials.py`).** `get_ltm_financials` stitches USD-million flow items in exact `Decimal` as `latest Form 10-K annual + current Form 10-Q YTD - comparative prior-YTD` from that same Form 10-Q, requiring a single US-GAAP XBRL tag across all three legs, reports balance-sheet items as of the latest period end, and lists non-additive items (`diluted_eps`, `diluted_shares`, `effective_tax_rate`) under `not_stitched`. Records are hash-checked under `_output/ltm_store/` (`FSI_LTM_STORE_DIR`).
+
+```bash
+export FSI_SEC_LIVE_LOOKUP=true SEC_EDGAR_USER_AGENT="Your Organisation contact@your-domain"   # the agent may now read SEC EDGAR
+python3 -c "from scripts import filing_text; print(filing_text.read_filing_text('AAPL', section='1A')['windows'][0]['text'][:800])"
+python3 scripts/ltm_financials.py AAPL DAL                                                      # fetch and store LTM records
+```
+
+Not covered: standalone single-quarter figures, Forms 8-K and 20-F, exhibits, filings no longer on SEC's recent-filings index, and search by meaning. Verified with offline unit tests (`tests/test_filing_text.py`, `tests/test_ltm_financials.py`) and live SEC EDGAR smoke checks; `EVAL.yaml` runs on bundled data with lookups off.
+
+## Market-data scenarios from FRED (optional)
+
+Off by default. With `FSI_MARKET_LIVE_LOOKUP=true`, the agent gets `get_market_move` (`scripts/market_data.py`), which reads keyless public CSV series from `fred.stlouisfed.org` (rates in bps: `DGS10`, `DGS2`, `DFF`, `SOFR`; oil/fuel in %: `DCOILWTICO`, `DCOILBRENTEU`, `WJFUELUSGULF`), stores each raw CSV with its SHA-256 under `_output/market_store/` (`FSI_MARKET_STORE_DIR`), and returns `scenario_inputs` (`rate_bps`, `oil_pct`) labelled `public_market_series` (never `authoritative_filing`). When `start_date` is omitted, it defaults to `ticker`'s Form 10-K period end or to `book_id`'s modal Form 10-K period end (noting any holdings with different fiscal year-ends).
+
+```bash
+export FSI_MARKET_LIVE_LOOKUP=true
+python3 scripts/market_data.py DGS10 DCOILWTICO
 ```
 
 ## Second-model review
@@ -295,7 +324,8 @@ The script deploys one service that only IAM-authorised callers can open. It run
 
 ## Current limits
 
-- Market-risk sensitivities, disclosed links and the filing watcher cover the 20 issuers in the bundled book, and no filing text is fetched at run time: `scripts/build_sample_book.py` reads SEC EDGAR when the book is built, and adding an issuer means adding its passages there. Reported figures cover those 20 offline, and any other Form 10-K filer under US GAAP when live lookups are on.
+- Market-risk sensitivities, disclosed links and the filing watcher cover the 20 issuers in the bundled book, and those tools fetch no filing text at run time: `scripts/build_sample_book.py` reads SEC EDGAR when the book is built, and adding an issuer means adding its passages there. Reported figures cover those 20 offline, and any other Form 10-K filer under US GAAP when live lookups are on.
+- Filing text is read only with live lookups on, by two tools the evaluated agent does not have. That reading is outside the evaluation, its tests use a made-up document and a stand-in for SEC, and reading a real filing from SEC EDGAR has not been run with this code. An item is located by its heading line, so a filing that does not head its items that way is searched by query words, which match words and not meaning. Only the primary document of an annual report is read, and what the agent says about a passage is a model's reading of it (see [Filing text](#filing-text-optional)).
 - A figure for a move the filing does not state is an estimate: one stated figure scaled to the move, or a straight line between two. It ignores hedges that reset, rate floors, pass-through to customers and changes in volumes, and under a direction warning it also assumes that the opposite move has the opposite effect. Only JPMorgan's filing in the bundled book states more than one rate move.
 - Reported figures are annual and are what the company tagged in XBRL. A value comes from the most recent Form 10-K that SEC company facts holds; when SEC has not yet added a new filing, the latest year shown is the one before.
 - The evaluation runs with SEC lookups off. The live lookup is covered by unit tests with a stand-in for SEC and by a manual check of six companies on 2026-11-22, not by the evaluation gate.

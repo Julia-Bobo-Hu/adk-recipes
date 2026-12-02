@@ -10,16 +10,20 @@ user what went wrong instead of guessing.
 from __future__ import annotations
 
 from collections.abc import Callable
+from decimal import Decimal, InvalidOperation
 import inspect
 import re
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from scripts import (
     edgar_xbrl_mcp,
     filing_compare,
+    filing_text,
     fsi_engine,
+    ltm_financials,
+    market_data,
     model_exporter,
     reported_financials,
     reported_workbook,
@@ -71,10 +75,21 @@ class SensitivityScalingParams(BaseModel):
         description="Size of the move the issuer disclosed, as a decimal string in the same unit as scenario_shock "
         "(basis points for rates, percent for prices), e.g. '100' or '10'."
     )
+    disclosed_pre_tax_impact: str = Field(
+        default="",
+        description="Signed annual PRE-TAX INCOME impact for that move, with the number exactly as the passage "
+        "writes it and no unit conversion: '2.1' for $2.1 billion, '-350' for a $350 million decrease. Negative "
+        "when income falls (for example higher interest or fuel expense), positive when it rises. Give its unit "
+        "in disclosed_impact_unit; the tool converts. Never put a fair-value or balance-sheet change here.",
+    )
+    disclosed_impact_unit: str = Field(
+        default="millions",
+        description="Unit the passage states that amount in, in USD: 'dollars', 'thousands', 'millions' or 'billions'.",
+    )
     disclosed_pre_tax_impact_m: str = Field(
-        description="Signed annual PRE-TAX INCOME impact for that move in USD millions: negative when income falls "
-        "(for example higher interest or fuel expense), positive when it rises. Convert billions to millions. "
-        "Never put a fair-value or balance-sheet change here."
+        default="",
+        description="The same signed amount already in USD millions. Leave it empty when you give "
+        "disclosed_pre_tax_impact and disclosed_impact_unit; never convert an amount to millions yourself.",
     )
     scenario_shock: str = Field(
         description="The scenario move to scale to, as a decimal string in the same unit as disclosed_basis, e.g. '25'."
@@ -86,6 +101,21 @@ class SensitivityScalingParams(BaseModel):
         description="Set false when the passage only discloses a fair-value or balance-sheet sensitivity and no "
         "annual income-statement impact. No EPS figure is produced in that case.",
     )
+
+    @model_validator(mode="after")
+    def _amount_in_usd_millions(self) -> SensitivityScalingParams:
+        """Fill ``disclosed_pre_tax_impact_m`` from the amount and its unit, in ``Decimal``.
+
+        Nothing is raised here: an amount or a unit that cannot be read leaves the fields as given, and
+        the tool then answers with ``invalid_input`` like every other bad input.
+        """
+        if self.disclosed_pre_tax_impact.strip() and not self.disclosed_pre_tax_impact_m.strip():
+            try:
+                in_millions = fsi_engine.usd_millions(self.disclosed_pre_tax_impact, self.disclosed_impact_unit)
+            except ValueError:
+                return self
+            self.disclosed_pre_tax_impact_m = fsi_engine.plain_decimal_text(in_millions)
+        return self
 
 
 class WorkbookExportParams(BaseModel):
@@ -129,6 +159,83 @@ class SheetReadParams(BaseModel):
     )
 
 
+class FilingListParams(BaseModel):
+    """Parameters for listing a company's annual reports on SEC EDGAR."""
+
+    ticker: str = Field(description="Stock ticker of the company, e.g. 'AAPL' or 'DAL'.")
+    limit: int = Field(
+        default=filing_text.DEFAULT_LIST_LIMIT,
+        description=f"How many of the company's latest annual reports to list: 1 to {filing_text.MAX_LIST_LIMIT}.",
+    )
+
+
+class FilingTextParams(BaseModel):
+    """Parameters for reading part of the text of one annual report on Form 10-K."""
+
+    ticker: str = Field(description="Stock ticker of the company, e.g. 'AAPL' or 'DAL'.")
+    accession_number: str = Field(
+        default="",
+        description="Accession number of the filing to read, as find_filings returns it, e.g. "
+        "'0000320193-25-000079'. Leave empty for the company's latest Form 10-K.",
+    )
+    section: str = Field(
+        default="",
+        description="Item of Form 10-K to read or search: '1' (business), '1A' (risk factors), '1C' "
+        "(cybersecurity), '2' (properties), '3' (legal proceedings), '7' (management's discussion and "
+        "analysis), '7A' (market risk), '8' (financial statements and their notes), '9A' (controls). "
+        "Leave empty for the whole document.",
+    )
+    query: str = Field(
+        default="",
+        description="A few words to look for, e.g. 'operating lease maturities' or 'customer concentration'. "
+        "The passages that hold most of them are returned. Leave empty to read from start_offset.",
+    )
+    start_offset: int = Field(
+        default=0,
+        description="Where to read from when no query is given: 0 for the start of the item (or of the "
+        "document), or the next_offset of the previous call to read on.",
+    )
+
+
+class LtmFinancialsParams(BaseModel):
+    """Parameters for stitched trailing-twelve-month (LTM) figures from Form 10-K and Form 10-Q XBRL facts."""
+
+    tickers: list[str] = Field(
+        description="One to six stock tickers whose trailing-twelve-month (LTM) figures to return, e.g. ['AAPL', 'DAL']."
+    )
+
+
+class MarketMoveParams(BaseModel):
+    """Parameters for computing rate (bps) and oil/fuel (%) scenario moves from public FRED CSV series."""
+
+    start_date: str = Field(
+        default="",
+        description="Scenario start date as YYYY-MM-DD, e.g. '2025-12-31'. Leave empty when passing ticker or book_id "
+        "to start at the Form 10-K period end.",
+    )
+    end_date: str = Field(
+        default="",
+        description="Scenario end date as YYYY-MM-DD. Leave empty to use the latest published observation in FRED.",
+    )
+    ticker: str = Field(
+        default="",
+        description="Stock ticker whose latest Form 10-K period end sets start_date when start_date is empty, e.g. 'DAL'.",
+    )
+    book_id: str = Field(
+        default="",
+        description="Covered book identifier (next27_flagship, aero_transport, megacap_tech or defensive_consumer) whose "
+        "modal Form 10-K period end sets one shared start_date across the book when start_date is empty.",
+    )
+    rate_series: str = Field(
+        default="DGS10",
+        description="FRED rate series ID ('DGS10', 'DGS2', 'DFF', 'SOFR') or 'none' to leave rate_bps at '0'.",
+    )
+    oil_series: str = Field(
+        default="DCOILWTICO",
+        description="FRED oil/fuel series ID ('DCOILWTICO', 'DCOILBRENTEU', 'WJFUELUSGULF') or 'none' to leave oil_pct at '0'.",
+    )
+
+
 def _error(code: str, message: str, **extra: Any) -> dict[str, Any]:
     return {"status": "error", "error_code": code, "message": message, **extra}
 
@@ -147,8 +254,13 @@ def run_portfolio_shock_analysis(params: BookShockParams) -> dict[str, Any]:
     used with the opposite sign), non-comparable-disclosure warnings, coverage and basis
     notes (a derived figure, or a factor for which the filing gives no convertible amount,
     in which case its disclosed basis and amount are null and its impact is 0), the quoted
-    source passage behind every figure, and the 1st-to-3rd-order disclosed
-    customer/supplier links. Use it for any rate or oil shock question about a covered
+    source passage behind every figure with the link (url) and accession number of its
+    filing when the data is filing-sourced, and the 1st-to-3rd-order disclosed
+    customer/supplier links. portfolio_totals gives the book total in two parts that add up
+    to it: stated_pre_tax_impact_m and stated_after_tax_impact_m (figures the filings state
+    for exactly this move) and estimated_pre_tax_impact_m and estimated_after_tax_impact_m
+    (figures this tool scaled, interpolated or derived), with the number of holdings behind
+    each part and the number that add nothing. Use it for any rate or oil shock question about a covered
     book. Do not use it for a passage the user pastes (use scale_disclosed_sensitivity) or
     for period-over-period filing changes (use evaluate_book_filing_deltas). Returns
     status="error" for an unknown book or a non-numeric shock.
@@ -213,20 +325,55 @@ def scale_disclosed_sensitivity(params: SensitivityScalingParams) -> dict[str, A
     """Scale one disclosed sensitivity from a passage the user supplied and convert it to diluted EPS.
 
     Extract the disclosed basis and the signed annual pre-tax income impact from the
-    passage, then call this tool; never do the arithmetic yourself. Returns the scaling
+    passage, give the amount as the passage writes it with its unit
+    (disclosed_pre_tax_impact and disclosed_impact_unit), then call this tool; never do
+    the arithmetic or the unit conversion yourself. Returns the amount in USD millions
+    that was used (disclosed_pre_tax_impact_m), the scaling
     multiple, the scaled pre-tax and after-tax impact in USD millions, the diluted EPS
     change in USD per share, an extrapolation warning when the shock is more than 2x the
     disclosed basis, a direction warning when the shock is in the opposite direction to
     the disclosed move (the figure then assumes the opposite move has the opposite effect,
     which holds only if the passage states the sensitivity for either direction), and a
     non-comparable warning when income_statement_comparable is false. The notes explain
-    each warning. Do not use it for covered books (use run_portfolio_shock_analysis). Returns
-    status="error" with error_code="invalid_input" for non-numeric or out-of-range inputs.
+    each warning, and say when the tool converted the unit. Do not use it for covered books
+    (use run_portfolio_shock_analysis). Returns
+    status="error" with error_code="invalid_input" for non-numeric or out-of-range inputs,
+    an unknown unit, no amount, or two amounts that disagree.
     """
+    as_written, in_millions = params.disclosed_pre_tax_impact.strip(), params.disclosed_pre_tax_impact_m.strip()
+    notes: list[str] = []
+    if as_written:
+        try:
+            converted = fsi_engine.usd_millions(as_written, params.disclosed_impact_unit)
+        except ValueError as exc:
+            return _error("invalid_input", str(exc))
+        try:
+            agrees = Decimal(in_millions) == converted
+        except InvalidOperation:
+            agrees = False
+        if not agrees:
+            return _error(
+                "invalid_input",
+                f"disclosed_pre_tax_impact {as_written!r} {params.disclosed_impact_unit} is USD "
+                f"{fsi_engine.plain_decimal_text(converted)} million, but disclosed_pre_tax_impact_m is "
+                f"{in_millions!r}. Give the amount one way only.",
+            )
+        unit = params.disclosed_impact_unit.strip().lower()
+        if converted != Decimal(as_written.replace(",", "")):
+            notes.append(
+                f"Units: the tool converted {as_written} ({unit} of USD) to USD "
+                f"{fsi_engine.plain_decimal_text(converted)} million before scaling."
+            )
+    elif not in_millions:
+        return _error(
+            "invalid_input",
+            "Give the disclosed pre-tax impact: disclosed_pre_tax_impact as the passage writes it, with "
+            "disclosed_impact_unit ('dollars', 'thousands', 'millions' or 'billions').",
+        )
     try:
         result = fsi_engine.scale_disclosed_sensitivity(
             disclosed_basis=params.disclosed_basis,
-            disclosed_pre_tax_impact_m=params.disclosed_pre_tax_impact_m,
+            disclosed_pre_tax_impact_m=in_millions,
             scenario_shock=params.scenario_shock,
             effective_tax_rate=params.effective_tax_rate,
             diluted_shares_m=params.diluted_shares_m,
@@ -234,7 +381,7 @@ def scale_disclosed_sensitivity(params: SensitivityScalingParams) -> dict[str, A
         )
     except ValueError as exc:
         return _error("invalid_input", str(exc))
-    return {"status": "ok", **result}
+    return {"status": "ok", **result, "disclosed_pre_tax_impact_m": in_millions, "notes": [*notes, *result["notes"]]}
 
 
 def export_formula_workbook(params: WorkbookExportParams) -> dict[str, Any]:
@@ -513,6 +660,130 @@ def write_reported_figures_to_sheet(params: ReportedWorkbookParams) -> dict[str,
     return {"status": "ok", **result, "not_available": not_available}
 
 
+def find_filings(params: FilingListParams) -> dict[str, Any]:
+    """List a company's latest annual reports on Form 10-K as SEC EDGAR indexes them, newest first.
+
+    Returns the company's name and CIK and, for each filing, its form (10-K, a
+    transition-period 10-KT, or an amendment 10-K/A), accession number, filing date, the
+    period it reports on, the link to its primary document and whether that document is
+    already stored here; also when the index was retrieved. Use it when the user asks which
+    annual reports a company has filed, or wants a filing other than the latest one, and pass
+    an accession number it returns to read_filing_text. Do not use it for reported figures
+    (use get_reported_financials); it returns no text and no figures. It lists annual reports
+    only, not Forms 10-Q or 8-K, and only those on SEC's index of the company's recent
+    filings. It reads SEC EDGAR, which happens only when live lookups are switched on; a list
+    fetched earlier is reused for a day. Returns status="error" with
+    error_code="invalid_input" for a limit outside 1 to 10, "invalid_ticker" or
+    "unknown_ticker" for a ticker SEC does not list, "live_lookup_disabled" when lookups are
+    off and no list is stored, "sec_contact_missing" when no contact is declared,
+    "no_form_10k_on_index" when the company files no Form 10-K, and "sec_unavailable" or
+    "not_on_sec_edgar" when SEC EDGAR cannot supply the index.
+    """
+    try:
+        result = filing_text.find_filings(params.ticker, params.limit)
+    except sec_lookup.LookupUnavailable as exc:
+        return _error(exc.reason, exc.message)
+    return {"status": "ok", **result}
+
+
+def read_filing_text(params: FilingTextParams) -> dict[str, Any]:
+    """Read part of the text of a company's annual report on Form 10-K, taken from SEC EDGAR.
+
+    Returns passages of the filing under windows, each with its text, its character offsets
+    and the item of the form it lies in. With a query, up to three passages that hold most
+    of the query's words; without one, a single passage of about 6,000 characters starting
+    at start_offset, with next_offset to read on (null at the end). Also returns the
+    filing's form, accession number, filing date, period, link (url), the SHA-256 of the
+    stored document, when it was retrieved, the items located by their heading lines
+    (sections_found) and notes. A table row is one line with its cells joined by " | ". Use
+    it for any question about what the filing says: the business, risk factors, legal
+    proceedings, management's discussion and analysis, accounting policies or a note to the
+    financial statements. Do not use it for reported figures, growth or margins (use
+    get_reported_financials) or for a rate or oil scenario (use
+    run_portfolio_shock_analysis); it computes nothing, and numbers in its text are to be
+    quoted, not calculated with. It reads SEC EDGAR, which happens only when live lookups
+    are switched on, and stores the document; a stored document is read without asking SEC.
+    Returns status="error" with error_code="invalid_input" for a malformed accession number,
+    item, query or offset, "invalid_ticker" or "unknown_ticker" for a ticker SEC does not
+    list, "unknown_accession_number" for a filing not among the company's annual reports,
+    "section_not_found" when the item has no heading line in the document (search with a
+    query instead), "live_lookup_disabled" when lookups are off and the document is not
+    stored, "sec_contact_missing" when no contact is declared, "no_form_10k_on_index",
+    "document_has_no_text", "stored_document_failed_hash_check", and "sec_unavailable" or
+    "not_on_sec_edgar" when SEC EDGAR cannot supply the document.
+    """
+    try:
+        result = filing_text.read_filing_text(
+            params.ticker,
+            accession_number=params.accession_number,
+            section=params.section,
+            query=params.query,
+            start_offset=params.start_offset,
+        )
+    except sec_lookup.LookupUnavailable as exc:
+        return _error(exc.reason, exc.message)
+    return {"status": "ok", **result}
+
+
+def get_ltm_financials(params: LtmFinancialsParams) -> dict[str, Any]:
+    """Return trailing-twelve-month (LTM) financials stitched from each company's latest Form 10-K and Form 10-Q XBRL facts.
+
+    Applies LTM = latest Form 10-K annual + current Form 10-Q year-to-date - comparative
+    prior-year-to-date from that same Form 10-Q, in exact Decimal arithmetic, for USD-million
+    flow items only (revenue, expenses, operating income, net income, operating cash flow,
+    capital expenditure, dividends, share repurchases), requiring a single US-GAAP XBRL tag
+    across all three legs. Non-additive items (diluted_eps, diluted_shares, effective_tax_rate)
+    are never summed and appear under not_stitched with their reason. Balance-sheet items are
+    reported as of the latest period end under balance_sheet, never summed. Also computes LTM
+    margins, effective tax rate and free cash flow under computed, and cites every Form 10-K
+    and Form 10-Q accession number with its SEC EDGAR archive index link (url). When no Form
+    10-Q is newer than the latest Form 10-K, ltm_status is "annual_is_latest" and the Form
+    10-K annual period is returned directly. Reads SEC EDGAR when live lookups are switched on
+    and stores the hash-checked record locally. Returns status="error" with
+    error_code="invalid_input" for an empty or oversized ticker list, "invalid_ticker" or
+    "unknown_ticker" for an unknown ticker, "live_lookup_disabled" when lookups are off and no
+    record is stored, "sec_contact_missing" when SEC_EDGAR_USER_AGENT is not set,
+    "no_form_10k_us_gaap_facts", "stored_record_failed_hash_check", and "sec_unavailable".
+    """
+    try:
+        result = ltm_financials.get_ltm_financials(params.tickers, max_tickers=MAX_REPORTED_TICKERS)
+    except ValueError as exc:
+        return _error("invalid_input", str(exc))
+    except sec_lookup.LookupUnavailable as exc:
+        return _error(exc.reason, exc.message)
+    return {"status": "ok", **result}
+
+
+def get_market_move(params: MarketMoveParams) -> dict[str, Any]:
+    """Compute interest-rate (bps) and oil/fuel (%) scenario shocks from keyless public FRED CSV series.
+
+    Reads allowlisted FRED series (rates: DGS10, DGS2, DFF, SOFR; oil/fuel: DCOILWTICO,
+    DCOILBRENTEU, WJFUELUSGULF; or 'none' to omit one leg) over a date window and returns
+    scenario_inputs (rate_bps, oil_pct) ready to pass to run_portfolio_shock_analysis or
+    scale_disclosed_sensitivity, plus each series' start and end observation dates and values,
+    formula, FRED CSV source_url, SHA-256 of the stored CSV, retrieval timestamp,
+    source_posture ("public_market_series", never "authoritative_filing") and notes. When
+    start_date is omitted, resolves it from ticker's latest Form 10-K period end or from the
+    modal Form 10-K period end of book_id (one shared shock across the book, noting any
+    holdings with other fiscal year-ends). Holiday and weekend dates roll back up to 10
+    calendar days to the prior published observation and record a note. Returns status="error"
+    with error_code="invalid_input", "market_lookup_disabled", "fred_unavailable",
+    "stored_series_failed_hash_check", "no_observation_in_window" or "start_date_unavailable".
+    """
+    try:
+        result = market_data.get_market_move(
+            start_date=params.start_date,
+            end_date=params.end_date,
+            ticker=params.ticker,
+            book_id=params.book_id,
+            rate_series=params.rate_series,
+            oil_series=params.oil_series,
+        )
+    except market_data.MarketDataUnavailable as exc:
+        return _error(exc.reason, exc.message)
+    return {"status": "ok", **result}
+
+
 # name -> (function, parameter model, keys always present when status == "ok", MCP annotations)
 _TOOL_SPECS: dict[str, tuple[Callable[..., dict[str, Any]], type[BaseModel], list[str], dict[str, bool]]] = {
     "run_portfolio_shock_analysis": (
@@ -537,6 +808,7 @@ _TOOL_SPECS: dict[str, tuple[Callable[..., dict[str, Any]], type[BaseModel], lis
         scale_disclosed_sensitivity,
         SensitivityScalingParams,
         [
+            "disclosed_pre_tax_impact_m",
             "multiplier",
             "scaled_pre_tax_m",
             "after_tax_m",
@@ -612,6 +884,58 @@ _TOOL_SPECS: dict[str, tuple[Callable[..., dict[str, Any]], type[BaseModel], lis
 AGENT_TOOLS: list[Callable[..., dict[str, Any]]] = [spec[0] for spec in _TOOL_SPECS.values()]
 PARAM_MODELS: dict[str, type[BaseModel]] = {name: spec[1] for name, spec in _TOOL_SPECS.items()}
 
+# Tools that read filing text from SEC EDGAR. They are kept apart from the evaluated tools above: the agent
+# has them only when live lookups are switched on (scripts/agent.py), and the evaluation runs with lookups
+# off. Both store what they fetch locally, hence not read-only.
+_FILING_TEXT_TOOL_SPECS: dict[str, tuple[Callable[..., dict[str, Any]], type[BaseModel], list[str], dict[str, bool]]] = {
+    "find_filings": (
+        find_filings,
+        FilingListParams,
+        ["ticker", "name", "cik", "source_url", "retrieved_at_utc", "filings"],
+        {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    ),
+    "read_filing_text": (
+        read_filing_text,
+        FilingTextParams,
+        [
+            "ticker",
+            "form",
+            "accession_number",
+            "doc_id",
+            "url",
+            "sha256",
+            "retrieved_at_utc",
+            "source_posture",
+            "sections_found",
+            "windows",
+            "next_offset",
+            "notes",
+        ],
+        {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    ),
+}
+FILING_TEXT_TOOLS: list[Callable[..., dict[str, Any]]] = [spec[0] for spec in _FILING_TEXT_TOOL_SPECS.values()]
+
+_LTM_TOOL_SPECS: dict[str, tuple[Callable[..., dict[str, Any]], type[BaseModel], list[str], dict[str, bool]]] = {
+    "get_ltm_financials": (
+        get_ltm_financials,
+        LtmFinancialsParams,
+        ["basis", "line_items", "computed_metrics", "companies", "not_available"],
+        {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    ),
+}
+LTM_TOOLS: list[Callable[..., dict[str, Any]]] = [spec[0] for spec in _LTM_TOOL_SPECS.values()]
+
+_MARKET_DATA_TOOL_SPECS: dict[str, tuple[Callable[..., dict[str, Any]], type[BaseModel], list[str], dict[str, bool]]] = {
+    "get_market_move": (
+        get_market_move,
+        MarketMoveParams,
+        ["source_posture", "window", "scenario_inputs", "series", "notes"],
+        {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+    ),
+}
+MARKET_DATA_TOOLS: list[Callable[..., dict[str, Any]]] = [spec[0] for spec in _MARKET_DATA_TOOL_SPECS.values()]
+
 _ERROR_SHAPE = {
     "type": "object",
     "properties": {
@@ -623,10 +947,11 @@ _ERROR_SHAPE = {
 }
 
 
-def tool_definitions() -> dict[str, dict[str, Any]]:
-    """Return MCP-shaped definitions (name, description, inputSchema, outputSchema, annotations)."""
+def _definitions(
+    specs: dict[str, tuple[Callable[..., dict[str, Any]], type[BaseModel], list[str], dict[str, bool]]],
+) -> dict[str, dict[str, Any]]:
     definitions: dict[str, dict[str, Any]] = {}
-    for name, (func, params_model, ok_keys, annotations) in _TOOL_SPECS.items():
+    for name, (func, params_model, ok_keys, annotations) in specs.items():
         definitions[name] = {
             "name": name,
             "description": inspect.getdoc(func) or "",
@@ -646,9 +971,30 @@ def tool_definitions() -> dict[str, dict[str, Any]]:
     return definitions
 
 
+def tool_definitions() -> dict[str, dict[str, Any]]:
+    """Return MCP-shaped definitions (name, description, inputSchema, outputSchema, annotations) of the evaluated tools."""
+    return _definitions(_TOOL_SPECS)
+
+
+def filing_text_tool_definitions() -> dict[str, dict[str, Any]]:
+    """The same definitions for the tools that read filing text, which the agent has only when live lookups are on."""
+    return _definitions(_FILING_TEXT_TOOL_SPECS)
+
+
+def ltm_tool_definitions() -> dict[str, dict[str, Any]]:
+    """Definitions for the stitched LTM financials tool, active when SEC live lookups are switched on."""
+    return _definitions(_LTM_TOOL_SPECS)
+
+
+def market_data_tool_definitions() -> dict[str, dict[str, Any]]:
+    """Definitions for the FRED public CSV market-move tool, active when market lookups are switched on."""
+    return _definitions(_MARKET_DATA_TOOL_SPECS)
+
+
 def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     """Validate ``args`` against the tool's parameter model and call it (used by the eval replay)."""
-    if name not in _TOOL_SPECS:
-        raise KeyError(f"Unknown tool {name!r}. Known tools: {sorted(_TOOL_SPECS)}")
-    func, params_model, _, _ = _TOOL_SPECS[name]
+    specs = {**_TOOL_SPECS, **_FILING_TEXT_TOOL_SPECS, **_LTM_TOOL_SPECS, **_MARKET_DATA_TOOL_SPECS}
+    if name not in specs:
+        raise KeyError(f"Unknown tool {name!r}. Known tools: {sorted(specs)}")
+    func, params_model, _, _ = specs[name]
     return func(params_model(**args))

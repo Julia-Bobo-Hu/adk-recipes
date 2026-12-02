@@ -262,6 +262,11 @@ def filing_document_url(cik: str, accession: str, document: str) -> str:
     return f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/{document}"
 
 
+def filing_index_url(cik: str, accession: str) -> str:
+    """Archive URL of a filing's index page on SEC EDGAR."""
+    return f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/{accession}-index.htm"
+
+
 def filing_record(submissions: dict[str, Any], accession: str) -> dict[str, str]:
     """Form, dates and primary document of one accession from the submissions index."""
     recent = submissions["filings"]["recent"]
