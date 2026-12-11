@@ -736,11 +736,10 @@ async def _run_agent_cases(
         traces[case["id"]] = trace
         case_started = time.perf_counter()
 
-        async def _execute_case() -> None:
-            runner = InMemoryRunner(agent=agent, app_name="fsi_eval")
-            session = await runner.session_service.create_session(app_name="fsi_eval", user_id="eval")
-            message = types.Content(role="user", parts=[types.Part(text=str(case["prompt"]))])
-            async for event in runner.run_async(user_id="eval", session_id=session.id, new_message=message):
+        async def _consume_turn(runner: Any, session_id: str, prompt_text: str) -> str:
+            message = types.Content(role="user", parts=[types.Part(text=prompt_text)])
+            turn_text = ""
+            async for event in runner.run_async(user_id="eval", session_id=session_id, new_message=message):
                 for call in event.get_function_calls():
                     trace.tool_calls.append({"name": call.name, "args": dict(call.args or {})})
                 for result in event.get_function_responses():
@@ -761,7 +760,40 @@ async def _run_agent_cases(
                     )
                     # An agent built with the chat-time review appends a note after its answer; the answer is graded.
                     if text.strip() and not answer_review.is_review_note(text):
-                        trace.final_text = text
+                        turn_text = text
+            return turn_text
+
+        async def _execute_case() -> None:
+            runner = InMemoryRunner(agent=agent, app_name="fsi_eval")
+            session = await runner.session_service.create_session(app_name="fsi_eval", user_id="eval")
+            prompt_text = str(case["prompt"])
+            turn1_text = await _consume_turn(runner, session.id, prompt_text)
+            if turn1_text.strip():
+                trace.final_text = turn1_text
+            if trace.tool_results:
+                trace.rule1_prose_math_flags = answer_review.detect_ungrounded_prose_numbers(
+                    trace.final_text, trace.tool_results, prompt_text
+                )
+                has_side_effect = any(
+                    call.get("name") in answer_review.SIDE_EFFECT_TOOLS for call in trace.tool_calls
+                )
+                if (
+                    answer_review.rule1_nudge_enabled()
+                    and trace.rule1_prose_math_flags
+                    and not has_side_effect
+                ):
+                    trace.rule1_nudged = True
+                    prev_text = trace.final_text
+                    try:
+                        nudge_text = answer_review.rule1_nudge_prompt(trace.rule1_prose_math_flags)
+                        turn2_text = await _consume_turn(runner, session.id, nudge_text)
+                        if turn2_text.strip():
+                            trace.final_text = turn2_text
+                    except Exception:  # noqa: BLE001 - fail-open preserving Turn 1 answer
+                        trace.final_text = prev_text
+                    trace.rule1_prose_math_flags = answer_review.detect_ungrounded_prose_numbers(
+                        trace.final_text, trace.tool_results, prompt_text
+                    )
 
         with llm_retry.scoped_retry_counter() as retry_stats:
             try:
@@ -786,6 +818,8 @@ async def _run_agent_cases(
                     retry_count=trace.retry_count,
                     elapsed_ms=trace.elapsed_ms,
                     tool_call_count=len(trace.tool_calls),
+                    rule1_flag_count=len(trace.rule1_prose_math_flags),
+                    rule1_nudged=trace.rule1_nudged,
                     error=trace.error,
                 )
     if on_progress is not None:
@@ -1165,7 +1199,7 @@ def _run_eval(
             if agent is None:
                 from scripts import agent as agent_module
 
-                # The evaluated agent has the ten evaluated tools, whatever the environment switches on.
+                # The evaluated agent has the eleven evaluated tools, whatever the environment switches on.
                 agent = agent_module.build_root_agent(
                     review=False, filing_text=False, ltm_financials=False, market_data=False
                 )

@@ -171,7 +171,7 @@ def test_offline_tier_passes_deterministic_gates_and_does_not_claim_the_agent() 
 
     assert report["mode"] == eval_runner.MODE_OFFLINE
     assert report["verdict"] == DETERMINISTIC_ONLY
-    assert report["suite"] == {"total_cases": 35, "selected_cases": 35}
+    assert report["suite"] == {"total_cases": 37, "selected_cases": 37}
     assert report["telemetry"] == {
         "total_tokens": 0,
         "mean_tokens": 0.0,
@@ -323,7 +323,7 @@ def test_malformed_cases_are_rejected() -> None:
 
 def test_partial_suite_is_incomplete() -> None:
     report = eval_runner.run_eval(case_ids=["rate_shock_within_disclosed_basis"])
-    assert report["suite"] == {"total_cases": 35, "selected_cases": 1}
+    assert report["suite"] == {"total_cases": 37, "selected_cases": 1}
     assert report["summary"]["checks_failed"] == 0
     assert report["verdict"] == INCOMPLETE
 
@@ -348,7 +348,7 @@ def test_live_tier_with_compliant_scripted_agent_reaches_release_eligible() -> N
     # One review per case that carries the assertion. The reviewer is given the question, the
     # agent's tool call, the tool's own output and the answer.
     reviewed = [case for case in cases if any(a["type"] == "response_figures_reviewed" for a in case["assertions"])]
-    assert len(reviewer.seen) == len(reviewed) == 28
+    assert len(reviewer.seen) == len(reviewed) == 30
     turn = reviewer.seen[0]
     assert turn["question"] == cases[0]["prompt"] and "0.0034" in turn["answer"]
     assert turn["tool_calls"][0]["name"] == "run_portfolio_shock_analysis"
@@ -680,7 +680,7 @@ def test_a_flagged_figure_blocks_release_and_an_unrun_review_is_never_a_pass() -
     )
     assert _gates(unrun)["figure_review_pct"]["status"] == "not_evaluated" and unrun["verdict"] == INCOMPLETE
     reviews = [check for case in unrun["cases"] for check in case["checks"] if check["metric"] == "figure_review"]
-    assert len(reviews) == 28
+    assert len(reviews) == 30
     assert all(c["status"] == eval_runner.NOT_RUN and "reviewer unavailable" in c["detail"] for c in reviews)
 
     # A reviewer that was never stubbed cannot reach a model here; that, too, is "did not run".
@@ -690,7 +690,7 @@ def test_a_flagged_figure_blocks_release_and_an_unrun_review_is_never_a_pass() -
     # Offline the review is a live-only check that did not run.
     offline = eval_runner.run_eval()
     offline_reviews = [c for case in offline["cases"] for c in case["checks"] if c["metric"] == "figure_review"]
-    assert len(offline_reviews) == 28 and all(c["status"] == eval_runner.NOT_RUN for c in offline_reviews)
+    assert len(offline_reviews) == 30 and all(c["status"] == eval_runner.NOT_RUN for c in offline_reviews)
     assert offline["verdict"] == DETERMINISTIC_ONLY and offline["reviewer_model"] is None
 
 
@@ -894,6 +894,21 @@ def test_tool_contracts_structured_errors_and_adk_declarations(fake_sheet: Any) 
         "read_scenario_from_sheet": ({}, {"book_id": "nope"}, "unknown_book"),
         "export_reported_workbook": ({"tickers": ["dal", "UAL"]}, {"tickers": []}, "invalid_input"),
         "write_reported_figures_to_sheet": ({"tickers": ["dal", "UAL"]}, {"tickers": []}, "invalid_input"),
+        "compute_decimal": (
+            {
+                "expressions": [
+                    {
+                        "name": "growth",
+                        "expr": "pct_change(rev_2026, rev_2024) * 100",
+                        "round_digits": 2,
+                        "unit": "%",
+                    }
+                ],
+                "values": [{"name": "rev_2024", "value": "60922"}, {"name": "rev_2026", "value": "215938"}],
+            },
+            {"expressions": [{"name": "bad", "expr": "1 / 0"}]},
+            "division_by_zero",
+        ),
     }
     definitions = tools.tool_definitions()
     assert set(definitions) == set(samples) == {fn.__name__ for fn in tools.AGENT_TOOLS}
@@ -932,6 +947,15 @@ def test_tool_contracts_structured_errors_and_adk_declarations(fake_sheet: Any) 
     batch_ok = tools.call_tool("lookup_statutory_filing_facts", {"tickers": ["NVDA", "DAL"], "sections": ["xbrl"]})
     assert batch_ok["status"] == "ok"
     assert all(key in batch_ok for key in lookup_branches[1]["required"])
+
+    # Verify ADK FunctionTool strips tool_context from compute_decimal and rejects bool round_digits cleanly.
+    compute_schema = FunctionTool(tools.compute_decimal)._get_declaration().parameters_json_schema
+    assert "tool_context" not in compute_schema["properties"]
+    bool_err = tools.call_tool(
+        "compute_decimal",
+        {"expressions": [{"name": "x", "expr": "1", "round_digits": True}]},
+    )
+    assert bool_err["status"] == "error" and bool_err["error_code"] == "invalid_expression"
 
     exported = tools.call_tool("export_formula_workbook", samples["export_formula_workbook"][0])
     assert Path(exported["path"]).is_file()
@@ -1083,4 +1107,160 @@ def test_live_trace_telemetry_thought_filtering_and_judge_retry(monkeypatch: pyt
     with pytest.raises(RuntimeError, match="403 permission denied"):
         perm_judge.grade(prompt="p", response="r", tool_calls=[], reference=[], rubric=["MUST pass"])
     assert len(perm_client.requests) == 1 and sleeps == []
+
+
+def test_rule1_telemetry_and_guarded_nudge_follow_up_turn(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Rule 1 telemetry logs ungrounded prose math, nudges cleanly across turns using session selectors, and skips after side-effect tools."""
+    from google.adk.models.base_llm import BaseLlm
+    from google.adk.models.llm_response import LlmResponse
+    from google.genai import types
+
+    case = {
+        "id": "nvda_rule1_nudge_test",
+        "prompt": "What was NVIDIA's two-year revenue growth from FY2024 to FY2026?",
+        "metadata": {
+            "category": "reported_financials",
+            "golden_call": {
+                "tool": "compute_decimal",
+                "args": {
+                    "expressions": [
+                        {"name": "g", "expr": "pct_change(r26, r24) * 100", "round_digits": 2, "unit": "%"}
+                    ],
+                    "values": [{"name": "r24", "value": "60922"}, {"name": "r26", "value": "215938"}],
+                },
+            },
+        },
+        "rubric": ["MUST report 254.45%"],
+        "assertions": [
+            {"type": "tool_called", "tool": "compute_decimal"},
+            {"type": "response_mentions", "any_of": ["254.45"]},
+        ],
+    }
+
+    class _MultiTurnLlm(BaseLlm):
+        turns: list[Any]
+
+        async def generate_content_async(self, llm_request: Any, stream: bool = False) -> Any:
+            step = self.turns.pop(0)
+            if isinstance(step, Exception):
+                raise step
+            yield step
+
+    def _call_resp(name: str, args: dict[str, Any], tok: int = 100) -> LlmResponse:
+        return LlmResponse(
+            content=types.Content(
+                role="model",
+                parts=[types.Part(function_call=types.FunctionCall(name=name, args={"params": args}))],
+            ),
+            usage_metadata=types.GenerateContentResponseUsageMetadata(
+                prompt_token_count=tok, candidates_token_count=10, total_token_count=tok + 10
+            ),
+        )
+
+    def _text_resp(text: str, tok: int = 120) -> LlmResponse:
+        return LlmResponse(
+            content=types.Content(role="model", parts=[types.Part(text=text)]),
+            usage_metadata=types.GenerateContentResponseUsageMetadata(
+                prompt_token_count=tok, candidates_token_count=20, total_token_count=tok + 20
+            ),
+        )
+
+    # 1. Default FSI_RULE1_NUDGE=false: observe-only flags ungrounded 254.45% without nudging.
+    monkeypatch.setenv("FSI_RULE1_NUDGE", "false")
+    obs_llm = _MultiTurnLlm(
+        model="obs-llm",
+        turns=[
+            _call_resp("get_reported_financials", {"tickers": ["NVDA"], "fiscal_years": 3, "fields": ["revenue"]}),
+            _text_resp("NVIDIA revenue grew 254.45% from 60,922 to 215,938 USD millions."),
+        ],
+    )
+    obs_report = eval_runner.run_eval(
+        mode=eval_runner.MODE_LIVE,
+        cases=[case],
+        agent=agent.build_root_agent(model=obs_llm, review=False),
+        judge=StubJudge("pass"),
+        reviewer=StubReviewer(),
+    )
+    obs_trace = obs_report["cases"][0]["trace"]
+    assert obs_trace["rule1_prose_math_flags"] == ["254.45%"]
+    assert obs_trace["rule1_nudged"] is False
+    assert obs_report["telemetry"]["rule1_flagged_cases"] == 1
+
+    # 2. FSI_RULE1_NUDGE=true: Turn 2 resolves Turn 1's NVDA figures via session selector reported() and clears flags.
+    monkeypatch.setenv("FSI_RULE1_NUDGE", "true")
+    nudge_llm = _MultiTurnLlm(
+        model="nudge-llm",
+        turns=[
+            _call_resp("get_reported_financials", {"tickers": ["NVDA"], "fiscal_years": 3, "fields": ["revenue"]}),
+            _text_resp("NVIDIA revenue grew 254.45% from 60,922 to 215,938 USD millions."),
+            _call_resp(
+                "compute_decimal",
+                {
+                    "expressions": [
+                        {
+                            "name": "two_yr",
+                            "expr": "pct_change(reported('NVDA', 'revenue', 2026), reported('NVDA', 'revenue', 2024)) * 100",
+                            "round_digits": 2,
+                            "unit": "%",
+                        }
+                    ]
+                },
+            ),
+            _text_resp("Verified via compute_decimal: NVIDIA revenue grew 254.45% from 60,922 to 215,938 USD millions."),
+        ],
+    )
+    nudge_report = eval_runner.run_eval(
+        mode=eval_runner.MODE_LIVE,
+        cases=[case],
+        agent=agent.build_root_agent(model=nudge_llm, review=False),
+        judge=StubJudge("pass"),
+        reviewer=StubReviewer(),
+    )
+    nudge_trace = nudge_report["cases"][0]["trace"]
+    assert nudge_trace["rule1_nudged"] is True
+    assert nudge_trace["rule1_prose_math_flags"] == []
+    assert "Verified via compute_decimal" in nudge_trace["final_text"]
+    assert [c["name"] for c in nudge_trace["tool_calls"]] == ["get_reported_financials", "compute_decimal"]
+    assert nudge_trace["total_tokens"] == 500
+    assert nudge_report["telemetry"]["rule1_flagged_cases"] == 0
+
+    # 3. Side-effect tool on Turn 1 suppresses nudge even when FSI_RULE1_NUDGE=true.
+    side_effect_llm = _MultiTurnLlm(
+        model="se-llm",
+        turns=[
+            _call_resp("export_reported_workbook", {"tickers": ["NVDA"]}),
+            _text_resp("Exported workbook; computed 254.45% in prose."),
+        ],
+    )
+    se_report = eval_runner.run_eval(
+        mode=eval_runner.MODE_LIVE,
+        cases=[case],
+        agent=agent.build_root_agent(model=side_effect_llm, review=False),
+        judge=StubJudge("pass"),
+        reviewer=StubReviewer(),
+    )
+    se_trace = se_report["cases"][0]["trace"]
+    assert se_trace["rule1_prose_math_flags"] == ["254.45%"]
+    assert se_trace["rule1_nudged"] is False
+
+    # 4. Turn 2 error fails open preserving Turn 1's answer.
+    fail_open_llm = _MultiTurnLlm(
+        model="fo-llm",
+        turns=[
+            _call_resp("get_reported_financials", {"tickers": ["NVDA"], "fiscal_years": 3, "fields": ["revenue"]}),
+            _text_resp("Turn 1 answer with 254.45%."),
+            RuntimeError("nudge turn exploded"),
+        ],
+    )
+    fo_report = eval_runner.run_eval(
+        mode=eval_runner.MODE_LIVE,
+        cases=[case],
+        agent=agent.build_root_agent(model=fail_open_llm, review=False),
+        judge=StubJudge("pass"),
+        reviewer=StubReviewer(),
+    )
+    fo_trace = fo_report["cases"][0]["trace"]
+    assert fo_trace["rule1_nudged"] is True
+    assert fo_trace["final_text"] == "Turn 1 answer with 254.45%."
+    assert fo_trace["rule1_prose_math_flags"] == ["254.45%"]
 

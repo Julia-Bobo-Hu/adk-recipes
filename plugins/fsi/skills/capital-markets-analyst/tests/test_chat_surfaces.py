@@ -629,8 +629,8 @@ def test_the_agent_and_the_workstation_do_not_depend_on_the_chat_surfaces() -> N
     for sdk_free in ("server.py", "ripple_view.py", "a2ui_cards.py"):
         source = (scripts / sdk_free).read_text(encoding="utf-8")
         assert not re.search(r"^\s*(?:from|import)\s+(?:mcp|google\.adk)\b", source, re.MULTILINE), sdk_free
-    # The agent still has exactly its ten evaluated tools; the view tool is not one of them.
-    assert len(tools.AGENT_TOOLS) == 10 and ripple_view.SHOW_TOOL not in tools.PARAM_MODELS
+    # The agent still has exactly its eleven evaluated tools; the view tool is not one of them.
+    assert len(tools.AGENT_TOOLS) == 11 and ripple_view.SHOW_TOOL not in tools.PARAM_MODELS
 
     # Vendored A2UI schemas are attributed and unmodified in identity.
     note = (A2UI_FIXTURES / "README.md").read_text(encoding="utf-8")

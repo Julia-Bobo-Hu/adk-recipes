@@ -58,6 +58,7 @@ def test_agent_runnability() -> None:
         "read_scenario_from_sheet",
         "export_reported_workbook",
         "write_reported_figures_to_sheet",
+        "compute_decimal",
     ]
     assert module.app.root_agent is module.root_agent
 

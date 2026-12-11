@@ -205,34 +205,58 @@ async def _run_plugin_agent(args: argparse.Namespace, pending: list[dict[str, An
 
     async def ask(question: dict[str, Any], tool_calls: list[str], metrics: dict[str, Any]) -> str:
         """Run the agent on one question in a fresh session; return its final text."""
-        answer = ""
         runner = InMemoryRunner(agent=agent, app_name=APP_NAME)
         session = await runner.session_service.create_session(app_name=APP_NAME, user_id="key")
-        message = types.Content(role="user", parts=[types.Part(text=question["prompt"])])
-        async for event in runner.run_async(user_id="key", session_id=session.id, new_message=message):
-            tool_calls.extend(call.name for call in event.get_function_calls())
-            get_responses = getattr(event, "get_function_responses", None)
-            if callable(get_responses):
-                for resp in get_responses():
-                    resp_dict = dict(getattr(resp, "response", None) or {})
-                    metrics["tool_payload_bytes"] += len(
-                        json.dumps(resp_dict, ensure_ascii=False, default=str).encode("utf-8")
+        tool_results: list[dict[str, Any]] = []
+
+        async def consume_turn(prompt_text: str) -> str:
+            turn_answer = ""
+            message = types.Content(role="user", parts=[types.Part(text=prompt_text)])
+            async for event in runner.run_async(user_id="key", session_id=session.id, new_message=message):
+                tool_calls.extend(call.name for call in event.get_function_calls())
+                get_responses = getattr(event, "get_function_responses", None)
+                if callable(get_responses):
+                    for resp in get_responses():
+                        resp_dict = dict(getattr(resp, "response", None) or {})
+                        tool_results.append({"name": getattr(resp, "name", ""), "response": resp_dict})
+                        metrics["tool_payload_bytes"] += len(
+                            json.dumps(resp_dict, ensure_ascii=False, default=str).encode("utf-8")
+                        )
+                usage_meta = None if getattr(event, "partial", False) else getattr(event, "usage_metadata", None)
+                if usage_meta is not None:
+                    for key in (
+                        "prompt_token_count",
+                        "candidates_token_count",
+                        "thoughts_token_count",
+                        "total_token_count",
+                    ):
+                        metrics["usage"][key] += int(getattr(usage_meta, key, None) or 0)
+                if event.is_final_response() and event.content and event.content.parts:
+                    text = "".join(
+                        part.text or "" for part in event.content.parts if not getattr(part, "thought", False)
                     )
-            usage_meta = None if getattr(event, "partial", False) else getattr(event, "usage_metadata", None)
-            if usage_meta is not None:
-                for key in (
-                    "prompt_token_count",
-                    "candidates_token_count",
-                    "thoughts_token_count",
-                    "total_token_count",
-                ):
-                    metrics["usage"][key] += int(getattr(usage_meta, key, None) or 0)
-            if event.is_final_response() and event.content and event.content.parts:
-                text = "".join(
-                    part.text or "" for part in event.content.parts if not getattr(part, "thought", False)
+                    if text.strip() and not answer_review.is_review_note(text):
+                        turn_answer = text
+            return turn_answer
+
+        answer = await consume_turn(question["prompt"])
+        if tool_results:
+            flags = answer_review.detect_ungrounded_prose_numbers(answer, tool_results, question["prompt"])
+            metrics["rule1_prose_math_flags"] = flags
+            has_side_effect = any(name in answer_review.SIDE_EFFECT_TOOLS for name in tool_calls)
+            if answer_review.rule1_nudge_enabled() and flags and not has_side_effect:
+                metrics["rule1_nudged"] = True
+                prev_answer = answer
+                try:
+                    nudge_text = answer_review.rule1_nudge_prompt(flags)
+                    revised = await consume_turn(nudge_text)
+                    if revised.strip():
+                        answer = revised
+                except Exception:  # noqa: BLE001 - fail-open preserving Turn 1 answer
+                    answer = prev_answer
+                metrics["rule1_prose_math_flags"] = answer_review.detect_ungrounded_prose_numbers(
+                    answer, tool_results, question["prompt"]
                 )
-                if text.strip() and not answer_review.is_review_note(text):
-                    answer = text
         return answer
 
     async def one(question: dict[str, Any]) -> None:
@@ -248,6 +272,8 @@ async def _run_plugin_agent(args: argparse.Namespace, pending: list[dict[str, An
                     "total_token_count": 0,
                 },
                 "tool_payload_bytes": 0,
+                "rule1_prose_math_flags": [],
+                "rule1_nudged": False,
             }
             with llm_retry.scoped_retry_counter() as retry_stats:
                 try:
@@ -268,8 +294,8 @@ async def _run_plugin_agent(args: argparse.Namespace, pending: list[dict[str, An
                     "usage": metrics["usage"],
                     "tool_payload_bytes": metrics["tool_payload_bytes"],
                     "retry_count": retry_count,
-                    "rule1_prose_math_flags": [],
-                    "rule1_nudged": False,
+                    "rule1_prose_math_flags": metrics["rule1_prose_math_flags"],
+                    "rule1_nudged": metrics["rule1_nudged"],
                     "error": error,
                 }
             )

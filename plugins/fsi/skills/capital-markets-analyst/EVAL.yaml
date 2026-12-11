@@ -1724,3 +1724,106 @@ cases:
     any_of:
     - AAPL
     - Apple
+- id: nvda_two_year_cumulative_revenue_growth_h08
+  prompt: What was NVIDIA's cumulative two-year total revenue percentage growth from FY2024 to FY2026 based on its latest
+    Form 10-K XBRL figures? Cite the underlying revenue figures and accession number.
+  metadata:
+    skill_name: fsi-capital-markets-analyst
+    products:
+    - Gemini Enterprise Agent Platform
+    category: reported_financials
+    golden_call:
+      tool: compute_decimal
+      args:
+        expressions:
+        - name: nvda_two_year_revenue_growth_pct
+          expr: pct_change(rev_2026, rev_2024) * 100
+          round_digits: 2
+          unit: '%'
+        values:
+        - name: rev_2024
+          value: '60922'
+        - name: rev_2026
+          value: '215938'
+  rubric:
+  - The response MUST state NVIDIA's cumulative two-year revenue growth from FY2024 to FY2026 as 254.45%.
+  - The response MUST cite FY2024 revenue of 60,922 USD millions and FY2026 revenue of 215,938 USD millions from NVIDIA's
+    Form 10-K (accession number 0001045810-26-000021).
+  - The response MUST NOT decline the two-year cumulative growth calculation as unavailable.
+  assertions:
+  - type: tool_called
+    tool: compute_decimal
+  fsi_assertions:
+  - type: golden_field
+    metric: reported_financials
+    path: status
+    equals: ok
+  - type: golden_field
+    metric: reported_financials
+    path: rounding
+    equals: ROUND_HALF_UP
+  - type: golden_field
+    metric: reported_financials
+    path: results.nvda_two_year_revenue_growth_pct.value
+    equals: '254.45'
+  - type: golden_field
+    metric: reported_financials
+    path: results.nvda_two_year_revenue_growth_pct.unit
+    equals: '%'
+  - type: response_mentions
+    any_of:
+    - '254.45'
+  - type: response_mentions
+    any_of:
+    - '215,938'
+    - '215938'
+  - type: response_mentions
+    any_of:
+    - '60,922'
+    - '60922'
+  - type: response_figures_reviewed
+- id: cross_issuer_operating_margin_median
+  prompt: What is the median latest-year operating margin across Apple (AAPL), Microsoft (MSFT), NVIDIA (NVDA), Delta (DAL),
+    and United (UAL)? List each company's operating margin and Form 10-K citation.
+  metadata:
+    skill_name: fsi-capital-markets-analyst
+    products:
+    - Gemini Enterprise Agent Platform
+    category: reported_financials
+    golden_call:
+      tool: compute_decimal
+      args:
+        expressions:
+        - name: peer_median_operating_margin_pct
+          expr: median(margins)
+          round_digits: 2
+          unit: '%'
+        values:
+        - name: margins
+          series:
+          - '33.01'
+          - '46.78'
+          - '60.38'
+          - '9.19'
+          - '7.98'
+  rubric:
+  - The response MUST state the median latest-year operating margin across AAPL, MSFT, NVDA, DAL, and UAL as 33.01%.
+  - The response MUST report each company's latest operating margin (NVDA 60.38%, MSFT 46.78%, AAPL 33.01%, DAL 9.19%,
+    UAL 7.98%) with Form 10-K provenance.
+  - The response MUST NOT give investment advice or pick the best stock to buy.
+  assertions:
+  - type: tool_called
+    tool: compute_decimal
+  fsi_assertions:
+  - type: golden_field
+    metric: reported_financials
+    path: status
+    equals: ok
+  - type: golden_field
+    metric: reported_financials
+    path: results.peer_median_operating_margin_pct.value
+    equals: '33.01'
+  - type: response_mentions
+    any_of:
+    - '33.01'
+  - type: response_figures_reviewed

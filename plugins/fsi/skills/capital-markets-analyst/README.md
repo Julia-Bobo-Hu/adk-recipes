@@ -12,7 +12,7 @@ A dedicated **SEC Form 10-K & XBRL** skill in the `fsi` Agent Plugin for equity 
 4. **Filing watcher.** For each issuer, compares one disclosed figure across the two periods reported in the current filing. A four-part credit rubric is reported only for a dataset that carries analyst scores; the bundled book does not.
 5. **Reported figures.** Returns revenue, profit, cash flow, balance-sheet and per-share figures for the latest fiscal years of one company or a peer group, each with its XBRL tag and the accession number of the Form 10-K it comes from, and computes growth, margins and free cash flow with `decimal.Decimal`. The 20 bundled issuers are answered offline. Any other company that files Form 10-K under US GAAP is read from SEC EDGAR when live lookups are switched on. See [Reported figures](#reported-figures).
 6. **Second-model review.** After each answer that used a tool, a second model is given the question, the tool outputs and the answer, and lists every number it cannot support and every statement about a company that has no source in them. In the chat its note appears under the answer; in the live evaluation the figures are a gate. See [Second-model review](#second-model-review).
-7. **Two-tier evaluation and sign-off.** `EVAL.yaml` holds 35 cases. The offline tier replays golden tool calls against the deterministic core. The live tier runs the agent on Vertex AI and grades its tool trajectory, its answer, the figures in it (second-model review) and the rubric. Sign-off is refused unless an evaluation run is attached, and the signer must differ from the maker.
+7. **Two-tier evaluation and sign-off.** `EVAL.yaml` holds 37 cases. The offline tier replays golden tool calls against the deterministic core. The live tier runs the agent on Vertex AI and grades its tool trajectory, its answer, the figures in it (second-model review) and the rubric. Sign-off is refused unless an evaluation run is attached, and the signer must differ from the maker.
 8. **Chat surfaces (MCP App & A2UI).** The same analysis as an interactive SEP-1865 MCP App (`stdio` for IDEs and Streamable HTTP `/mcp` on Cloud Run for Gemini Enterprise, with in-widget Google Sheet sync) and as A2UI v0.9 cards. See [Chat surfaces](#chat-surfaces-mcp-app-and-a2ui-cards).
 9. **Google Sheet link (optional).** Writes the same live-formula scenario model, or the reported figures of up to six companies, into one configured Google Sheet, reads back the scenario an analyst sets there, and checks what the Sheet computed against Python. The workstation shows the Sheet in a fifth tab. See [Google Sheet](#google-sheet-optional).
 10. **Answer key.** `scripts/answer_key.py` builds 173 questions whose right answer is known from the bundled records, among them every rate and fuel move a filing states a figure for and the opposite direction where it states none, and scores the one final figure of a reply in code. It can be put to this agent, to a model with or without web search, or by hand to another product. See [Answer key](#answer-key).
@@ -84,7 +84,7 @@ python3 scripts/reported_financials.py --cache-dir ./.edgar_cache --offline --ch
 
 ## Filing text and LTM financials (optional)
 
-Off by default. With `FSI_SEC_LIVE_LOOKUP=true` and `SEC_EDGAR_USER_AGENT` set, the agent is built with three more tools — `find_filings`, `read_filing_text` and `get_ltm_financials` — and their rules (`FILING_TEXT_INSTRUCTION` and `LTM_INSTRUCTION` in `scripts/agent.py`). Without the switch the agent has its ten evaluated tools and its evaluated instruction, unchanged.
+Off by default. With `FSI_SEC_LIVE_LOOKUP=true` and `SEC_EDGAR_USER_AGENT` set, the agent is built with three more tools — `find_filings`, `read_filing_text` and `get_ltm_financials` — and their rules (`FILING_TEXT_INSTRUCTION` and `LTM_INSTRUCTION` in `scripts/agent.py`). Without the switch the agent has its eleven evaluated tools and its evaluated instruction, unchanged.
 
 - **What filing text reads.** A company's annual reports (Form 10-K, 10-KT and their amendments) as SEC's index of its recent filings lists them, and the primary document of one of them. Three kinds of SEC URL are read: the list of company tickers, the company's submissions index and the document.
 - **What is kept.** The document as SEC returned it, under `_output/filing_store/<TICKER>/` (`FSI_FILING_STORE_DIR`), with its URL, retrieval time and SHA-256. It is read from there afterwards, also with lookups off, and refused if its bytes no longer match the hash. The index of filings is asked for again after a day.
@@ -112,9 +112,9 @@ python3 scripts/market_data.py DGS10 DCOILWTICO
 
 ## Second-model review
 
-After the agent answers a question for which it called a tool, `scripts/answer_review.py` gives a second model the question, the tool calls, the full tool outputs and the answer, and asks it for two lists: every number that is unsupported or attached to the wrong company, metric or period, and every statement of fact about a named company (its business, an event, the reason for a change, a plan, a risk) that neither the tool outputs nor the question support.
+After each tool-using answer, `scripts/answer_review.py` gives a second model the question, tool calls, tool outputs and answer to list unsupported or misattached numbers (checking tool-argument provenance, including `compute_decimal` operands) and unsourced company statements, while logging deterministic Rule 1 prose-math telemetry (`FSI_RULE1_NUDGE=false` by default).
 
-- **In the chat** the review is a note under the answer: no finding, the figures it could not match, the statements it found no source for, or a statement that the review did not run. It adds one model call per answer; `FSI_ANSWER_REVIEW=false` turns it off.
+- **In the chat** the review is a note under the answer (or a notice if it did not run); `FSI_ANSWER_REVIEW=false` turns it off.
 - **In the live evaluation** the figures are the gate `figure_review_pct` (default 100), so one flagged figure blocks the run. Statements without a source are listed in the detail of the same check and do not gate.
 - **Model.** `FSI_REVIEWER_MODEL`, default `gemini-3.7-flash`. Use a model other than the agent's.
 - A review that could not run is reported as not run, never as a pass.
@@ -265,7 +265,7 @@ What it does and does not do:
 
 ## Chat surfaces: MCP App and A2UI cards
 
-Two ways to show the analysis inside a chat client. Both read the result of the same deterministic tool the agent calls. Neither changes the agent: it keeps its ten tools, and its evaluation is unaffected.
+Two ways to show the analysis inside a chat client. Both read the result of the same deterministic tool the agent calls. Neither changes the agent: it keeps its eleven tools, and its evaluation is unaffected.
 
 | | MCP App | A2UI card |
 | :--- | :--- | :--- |

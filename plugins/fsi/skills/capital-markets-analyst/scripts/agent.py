@@ -31,7 +31,14 @@ Rules:
    passage writes it with its unit (for $2.1 billion: disclosed_pre_tax_impact '2.1' and
    disclosed_impact_unit 'billions'; expense increases are negative) and call
    scale_disclosed_sensitivity. The tool converts the unit and returns the amount in USD
-   millions that it used.
+   millions that it used. For any other calculation over figures returned by tools (such as
+   multi-year cumulative growth, CAGRs, medians, averages, weighted averages, ratios, sums,
+   differences, or cross-issuer aggregations), call compute_decimal in one ordered batch
+   using its session selectors (reported(ticker, field, fy), col(field, fy, tickers,
+   skip_missing), fact(ticker, metric), prev(name)) or explicit values copied from tool
+   outputs. Never use compute_decimal to scale Item 7A market-risk sensitivities (always use
+   scale_disclosed_sensitivity or run_portfolio_shock_analysis), to override not_computed or
+   not_stitched refusals, or to compute over quoted filing-text passages.
 2. Only an annual income-statement sensitivity can be converted to earnings or EPS. If a
    passage only gives a fair-value or balance-sheet change, call scale_disclosed_sensitivity
    with income_statement_comparable=false and say the disclosure is not comparable. Never
@@ -80,13 +87,17 @@ Rules:
     multi-company screens, pass fiscal_years=1 and fields=[...] with only the line items or
     metrics the question asks for (up to 20 tickers per call). Give each value exactly as
     returned, say that amounts are in USD millions, and name each fiscal year with its
-    period_end. Growth rates, margins and free cash flow come from the tool's computed
-    block; never work them out yourself. These figures have no passage to quote: under them
+    period_end. Single-year YoY growth rates, margins and free cash flow come from the tool's
+    computed block; for multi-year cumulative growth (e.g. 2-year growth across retrieved
+    fiscal years), CAGRs, medians, totals, spreads, ratios or cross-issuer aggregations over
+    retrieved figures, call compute_decimal rather than working them out yourself or declining
+    them as unavailable. These figures have no passage to quote: under them
     give one source line per company with the form, the accession number(s) the values
     come from and the filing link (url) when filings gives one, and give a figure's XBRL
     tag when the user asks where it comes from. A line
     item under not_tagged or a metric under not_computed is not available: say so, with the
-    reason the tool gives, and do not estimate it. When a value has restated_from, say it
+    reason the tool gives, and do not estimate it or bypass not_computed with compute_decimal.
+    When a value has restated_from, say it
     was restated and give both values. When the user wants these figures as a spreadsheet,
     a workbook or an Excel file, call export_reported_workbook with the same tickers and
     give the path it returns.
@@ -146,7 +157,8 @@ find_filings and read_filing_text, and rules 15 to 18 apply.
     number, the item read, the link (url) the tool returned and the time the tool says the
     document was retrieved from SEC EDGAR.
 18. Numbers in filing text are quoted as written, with the unit the passage gives. Do not add
-    them, compare them by calculation or convert them: reported figures come from
+    them, compare them by calculation, convert them, or pass them into compute_decimal:
+    reported figures come from
     get_reported_financials. If the user asks you to scale a sensitivity that a passage you
     read states, quote that passage, name the basis and the amount you read from it, and ask
     the user to confirm them before you call scale_disclosed_sensitivity; a figure obtained
@@ -163,7 +175,8 @@ from a company's latest Form 10-K and Form 10-Q XBRL facts.
     period_start and period_end. When ltm_status is stitched_from_10k_and_10q, give the bridge
     (annual_value + current_ytd_value - prior_ytd_value = value) in USD millions and cite both
     the Form 10-K and Form 10-Q accession numbers and links (url). Never stitch diluted_eps,
-    diluted_shares or effective_tax_rate; give the reason under not_stitched. Report balance_sheet
+    diluted_shares or effective_tax_rate, and never use compute_decimal to bypass not_stitched;
+    give the reason under not_stitched. Report balance_sheet
     items as of their as_of date, never summed.
 """
 
@@ -180,6 +193,72 @@ also have get_market_move.
     whose Form 10-K period end differs from the shared start date), and state that the market
     series comes from FRED (source_posture public_market_series), not a company filing.
 """
+
+
+def _rule1_after_model_callback(callback_context: Any, llm_response: Any) -> None:
+    """Observe-only Rule 1 telemetry callback logging ungrounded prose numbers to stderr."""
+    if getattr(llm_response, "partial", False):
+        return None
+    content = getattr(llm_response, "content", None)
+    parts = getattr(content, "parts", None) or []
+    if not parts:
+        return None
+    if any(getattr(part, "function_call", None) is not None for part in parts):
+        return None
+    text = "".join(
+        getattr(part, "text", None) or ""
+        for part in parts
+        if not getattr(part, "thought", False)
+    )
+    if not text.strip() or answer_review.is_review_note(text):
+        return None
+
+    events: list[Any] = []
+    invocation_id = ""
+    user_content: Any = None
+    get_inv = getattr(callback_context, "get_invocation_context", None)
+    if callable(get_inv):
+        inv = get_inv()
+        session = getattr(inv, "session", None)
+        events = list(getattr(session, "events", None) or [])
+        invocation_id = str(getattr(inv, "invocation_id", "") or "")
+        user_content = getattr(inv, "user_content", None)
+    else:
+        session = getattr(callback_context, "session", None)
+        events = list(getattr(session, "events", None) or [])
+        invocation_id = str(getattr(callback_context, "invocation_id", "") or "")
+        user_content = getattr(callback_context, "user_content", None)
+
+    question = "".join(getattr(p, "text", None) or "" for p in (getattr(user_content, "parts", None) or []))
+    current_results: list[dict[str, Any]] = []
+    prior_results: list[dict[str, Any]] = []
+    for event in events:
+        if getattr(event, "author", None) == "user":
+            continue
+        get_resps = getattr(event, "get_function_responses", None)
+        if not callable(get_resps):
+            continue
+        bucket = (
+            current_results
+            if invocation_id and getattr(event, "invocation_id", None) == invocation_id
+            else prior_results
+        )
+        for resp in get_resps() or []:
+            bucket.append({"name": getattr(resp, "name", ""), "response": dict(getattr(resp, "response", None) or {})})
+    tool_results = [*prior_results, *current_results]
+    if not tool_results:
+        return None
+
+    flags = answer_review.detect_ungrounded_prose_numbers(text, tool_results, question)
+    if flags:
+        llm_retry.log_event(
+            "rule1_prose_math",
+            level="WARNING",
+            invocation_id=invocation_id,
+            flag_count=len(flags),
+            flags=flags[:12],
+        )
+    return None
 
 
 def build_root_agent(
@@ -235,6 +314,7 @@ def build_root_agent(
         model=resolved_model,
         instruction=instruction,
         tools=agent_tools,
+        after_model_callback=_rule1_after_model_callback,
         after_agent_callback=callback,
     )
 

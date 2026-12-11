@@ -414,8 +414,8 @@ def test_the_two_tools_answer_in_the_shapes_of_the_skill(sec: FakeSec) -> None:
         "read_filing_text": ({"ticker": "exmp", "section": "7A"}, {"ticker": "exmp", "section": "9B"}, "section_not_found"),
     }
     assert set(definitions) == set(samples) == {function.__name__ for function in tools.FILING_TEXT_TOOLS}
-    # They stand apart from the ten evaluated tools.
-    assert not set(definitions) & set(tools.tool_definitions()) and len(tools.AGENT_TOOLS) == 10
+    # They stand apart from the eleven evaluated tools.
+    assert not set(definitions) & set(tools.tool_definitions()) and len(tools.AGENT_TOOLS) == 11
     assert not set(definitions) & set(tools.PARAM_MODELS)
 
     for name, (good, bad, error_code) in samples.items():
@@ -467,7 +467,7 @@ def test_the_agent_reads_filing_text_only_when_lookups_are_on(monkeypatch: pytes
     for rule in ("15. ", "16. ", "17. ", "18. ", "read_filing_text", "find_filings", "next_offset"):
         assert rule in agent.FILING_TEXT_INSTRUCTION, rule
 
-    # What the caller asks for decides, whatever the environment says: the evaluation asks for the ten tools.
+    # What the caller asks for decides, whatever the environment says: the evaluation asks for the eleven tools.
     assert [
         tool.__name__
         for tool in agent.build_root_agent(
@@ -475,5 +475,5 @@ def test_the_agent_reads_filing_text_only_when_lookups_are_on(monkeypatch: pytes
         ).tools
     ] == evaluated
     monkeypatch.setenv(sec_lookup.LIVE_LOOKUP_ENV, "false")
-    assert len(agent.build_root_agent(review=False, filing_text=True, ltm_financials=False, market_data=False).tools) == 12
+    assert len(agent.build_root_agent(review=False, filing_text=True, ltm_financials=False, market_data=False).tools) == 13
 

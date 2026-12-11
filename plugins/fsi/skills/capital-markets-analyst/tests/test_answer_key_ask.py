@@ -397,3 +397,113 @@ def test_parser_defaults_follow_the_environment(monkeypatch: pytest.MonkeyPatch)
     assert (args.workers, args.limit, args.timeout) == (6, 0, ask.DEFAULT_TIMEOUT_S)
     with pytest.raises(SystemExit):
         ask.build_parser().parse_args(["--system", "some_other_system", "--questions", "q.jsonl", "--out", "a.jsonl"])
+
+
+def test_plugin_agent_rule1_telemetry_and_nudge_guard(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """_run_plugin_agent populates rule1_prose_math_flags and honors guarded FSI_RULE1_NUDGE."""
+    import google.adk.runners as runners
+    from scripts import agent as agent_module
+
+    class _Ev:
+        def __init__(
+            self,
+            *,
+            text: str = "",
+            final: bool = False,
+            calls: list[str] | None = None,
+            responses: list[tuple[str, dict[str, Any]]] | None = None,
+            usage: Any = None,
+        ) -> None:
+            self.content = SimpleNamespace(parts=[SimpleNamespace(text=text, thought=False)]) if text else None
+            self._final = final
+            self._calls = [SimpleNamespace(name=n) for n in (calls or [])]
+            self._responses = [SimpleNamespace(name=n, response=r) for n, r in (responses or [])]
+            self.usage_metadata = usage
+            self.partial = False
+
+        def get_function_calls(self) -> list[Any]:
+            return self._calls
+
+        def get_function_responses(self) -> list[Any]:
+            return self._responses
+
+        def is_final_response(self) -> bool:
+            return self._final
+
+    class _FakeRunner:
+        calls: list[str] = []
+        mode: str = "nudge"
+
+        def __init__(self, *, agent: Any, app_name: str) -> None:
+            self.session_service = self
+
+        async def create_session(self, *, app_name: str, user_id: str) -> Any:
+            return SimpleNamespace(id="sess-1")
+
+        async def run_async(self, *, user_id: str, session_id: str, new_message: Any) -> Any:
+            text = new_message.parts[0].text
+            _FakeRunner.calls.append(text)
+            if _FakeRunner.mode == "side_effect":
+                yield _Ev(
+                    calls=["export_reported_workbook"],
+                    responses=[("export_reported_workbook", {"status": "ok", "path": "a.xlsx"})],
+                )
+                yield _Ev(text="Exported; computed 254.45%.", final=True)
+                return
+            if len(_FakeRunner.calls) == 1:
+                yield _Ev(
+                    calls=["get_reported_financials"],
+                    responses=[("get_reported_financials", {"status": "ok", "revenue": "60922"})],
+                    usage=SimpleNamespace(prompt_token_count=100, candidates_token_count=10, thoughts_token_count=5, total_token_count=115),
+                )
+                yield _Ev(
+                    text="NVIDIA grew 254.45%.",
+                    final=True,
+                    usage=SimpleNamespace(prompt_token_count=120, candidates_token_count=15, thoughts_token_count=5, total_token_count=140),
+                )
+            else:
+                yield _Ev(
+                    calls=["compute_decimal"],
+                    responses=[("compute_decimal", {"status": "ok", "results": {"g": {"value": "254.45"}}})],
+                    usage=SimpleNamespace(prompt_token_count=80, candidates_token_count=10, thoughts_token_count=0, total_token_count=90),
+                )
+                yield _Ev(
+                    text="FINAL: 254.45%",
+                    final=True,
+                    usage=SimpleNamespace(prompt_token_count=90, candidates_token_count=10, thoughts_token_count=0, total_token_count=100),
+                )
+
+    monkeypatch.setattr(runners, "InMemoryRunner", _FakeRunner)
+    monkeypatch.setattr(agent_module, "build_root_agent", lambda *a, **kw: SimpleNamespace(name="fake"))
+    args = argparse.Namespace(
+        system=ask.SYSTEM_PLUGIN_AGENT,
+        model="m",
+        project="p",
+        location="global",
+        workers=1,
+        timeout=30,
+    )
+
+    # 1. Opt-in FSI_RULE1_NUDGE=true runs 1-shot follow-up and sums usage.
+    monkeypatch.setenv("FSI_RULE1_NUDGE", "true")
+    _FakeRunner.mode = "nudge"
+    _FakeRunner.calls.clear()
+    out = tmp_path / "nudge.jsonl"
+    asyncio.run(ask._run_plugin_agent(args, [{"id": "H08", "prompt": "NVDA growth?"}], ask.Sink(out)))
+    row = json.loads(out.read_text(encoding="utf-8").splitlines()[0])
+    assert row["answer"] == "FINAL: 254.45%"
+    assert row["rule1_nudged"] is True
+    assert row["rule1_prose_math_flags"] == []
+    assert row["tool_calls"] == ["get_reported_financials", "compute_decimal"]
+    assert row["usage"]["total_token_count"] == 445
+    assert len(_FakeRunner.calls) == 2
+
+    # 2. Side-effect tool suppresses nudge even with FSI_RULE1_NUDGE=true.
+    _FakeRunner.mode = "side_effect"
+    _FakeRunner.calls.clear()
+    out_se = tmp_path / "se.jsonl"
+    asyncio.run(ask._run_plugin_agent(args, [{"id": "H08", "prompt": "Export?"}], ask.Sink(out_se)))
+    row_se = json.loads(out_se.read_text(encoding="utf-8").splitlines()[0])
+    assert row_se["rule1_nudged"] is False
+    assert row_se["rule1_prose_math_flags"] == ["254.45%"]
+    assert len(_FakeRunner.calls) == 1

@@ -317,3 +317,120 @@ def test_reviewer_timeout_retry_usage_and_fail_fast(monkeypatch: pytest.MonkeyPa
         assert res.status == "not_run" and res.retry_count == 0
         assert len(client_perm.requests) == 1
     assert sleeps == []
+
+
+def test_review_system_closes_tool_argument_and_literal_provenance() -> None:
+    prompt = answer_review.REVIEW_SYSTEM
+    assert "NOT self-supporting evidence" in prompt
+    assert "compute_decimal" in prompt
+    assert "numeric literals" in prompt
+    assert "1000" in prompt
+
+
+def test_detect_ungrounded_prose_numbers_scales_exclusions_and_rule18() -> None:
+    tool_results = [
+        {
+            "name": "get_reported_financials",
+            "response": {
+                "status": "ok",
+                "companies": [
+                    {
+                        "ticker": "NVDA",
+                        "cik": "0001045810",
+                        "filings": {"0001045810-26-000021": {"url": "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/index.htm"}},
+                        "fiscal_years": [
+                            {
+                                "fiscal_year": 2026,
+                                "reported": {"revenue": {"value": "130497", "accession_number": "0001045810-26-000021"}},
+                                "computed": {"operating_margin_pct": "62.43", "effective_tax_rate": "0.191"},
+                            }
+                        ],
+                    }
+                ],
+                "notes": ["Impact of -120.5 million at +150 bps (2.5x scaling)."],
+            },
+        },
+        {
+            "name": "read_filing_text",
+            "response": {
+                "status": "ok",
+                "windows": [{"text": "Operating lease maturities totaled $2.1 billion as of December 31, 2025."}],
+            },
+        },
+        # Error response must not ground anything.
+        {"name": "compute_decimal", "response": {"status": "error", "message": "999.99 failed"}},
+    ]
+
+    # Grounded formatting: markdown emphasis, $B scaling, % direct & fractional, bps, x, unsigned magnitude for negative,
+    # accounting negative, verbatim Rule 18 quote, and excluded dates/FY/Q/accession/CIK/Form/Item/Rule/ordinals/small ints.
+    clean_answer = (
+        "1. In **FY2026** (Q4 FY2026, ended January 25, 2026; Form 10-K Item 7A, Rule 1, ASC 842, "
+        "CIK 0001045810, accession 0001045810-26-000021, 001193125-26-046377), for the 1st and 2nd checks across 12 issuers:\n"
+        "Revenue was **$130.5B** (USD 130{,}497 million), operating margin was **62.43%**, tax rate was **19.1%**, "
+        "shock was **+150 bps** (**2.5x**), income fell by **$120.5M** (or **($120.5M)**), and leases were **$2.1 billion**.\n"
+        "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/0001045810-26-000021-index.htm"
+    )
+    assert answer_review.detect_ungrounded_prose_numbers(clean_answer, tool_results, "Check NVDA revenue.") == []
+
+    # Ungrounded prose math, wrong sign, uncalled unit conversion of Rule 18 quote, metadata leakage, and error-response leakage.
+    bad_answer = (
+        "Derived growth was 254.45%, converted leases were $2,100 million, wrong sign was -$130.5B, "
+        "and leaked error figure was 999.99 while CIK digits 1045810 should not ground $1,045,810."
+    )
+    flags = answer_review.detect_ungrounded_prose_numbers(bad_answer, tool_results, "Check NVDA.")
+    assert "254.45%" in flags
+    assert "$2,100 million" in flags
+    assert "-$130.5B" in flags
+    assert "999.99" in flags
+    assert "$1,045,810" in flags
+
+    # Scope guard: margin percentage must not falsely match revenue scaled by 1e3.
+    margin_vs_rev = [{"name": "get_reported_financials", "response": {"status": "ok", "revenue": "9190"}}]
+    assert answer_review.detect_ungrounded_prose_numbers("Operating margin is 9.19%.", margin_vs_rev, "") == ["9.19%"]
+
+
+def test_rule1_after_model_callback_is_observe_only_and_skips_non_answers(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from scripts import agent
+
+    tool_event = SimpleNamespace(
+        invocation_id="inv_1",
+        author="model",
+        get_function_responses=lambda: [
+            SimpleNamespace(name="get_reported_financials", response={"status": "ok", "revenue": "60922"})
+        ],
+    )
+    user_content = SimpleNamespace(parts=[SimpleNamespace(text="What was NVDA revenue growth?")])
+    inv = SimpleNamespace(invocation_id="inv_1", session=SimpleNamespace(events=[tool_event]), user_content=user_content)
+    ctx = SimpleNamespace(get_invocation_context=lambda: inv)
+
+    # Skips partial chunks, thought-only parts, function calls, review notes, and tool-less sessions.
+    for resp in (
+        SimpleNamespace(partial=True, content=SimpleNamespace(parts=[SimpleNamespace(text="254.45%")])),
+        SimpleNamespace(partial=False, content=SimpleNamespace(parts=[SimpleNamespace(text="254.45%", thought=True)])),
+        SimpleNamespace(
+            partial=False,
+            content=SimpleNamespace(parts=[SimpleNamespace(text="254.45%", function_call=SimpleNamespace(name="x"))]),
+        ),
+        SimpleNamespace(
+            partial=False,
+            content=SimpleNamespace(parts=[SimpleNamespace(text=f"**{answer_review.REVIEW_HEADING}** 254.45%")]),
+        ),
+    ):
+        assert agent._rule1_after_model_callback(ctx, resp) is None
+    assert capsys.readouterr().err == ""
+
+    # Empty tool results -> skipped.
+    empty_ctx = SimpleNamespace(session=SimpleNamespace(events=[]), invocation_id="inv_2", user_content=user_content)
+    final_ungrounded = SimpleNamespace(partial=False, content=SimpleNamespace(parts=[SimpleNamespace(text="Growth was 254.45%.")]))
+    assert agent._rule1_after_model_callback(empty_ctx, final_ungrounded) is None
+    assert capsys.readouterr().err == ""
+
+    # Real ungrounded final text -> logs single-line JSON to stderr and returns None.
+    assert agent._rule1_after_model_callback(ctx, final_ungrounded) is None
+    err_lines = [line for line in capsys.readouterr().err.splitlines() if line.strip()]
+    assert len(err_lines) == 1
+    payload = json.loads(err_lines[0])
+    assert payload["event"] == "rule1_prose_math"
+    assert payload["flags"] == ["254.45%"]

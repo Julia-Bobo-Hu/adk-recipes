@@ -256,7 +256,8 @@ def _stderr_logger() -> logging.Logger:
         handler._fsi_stderr_handler = True  # type: ignore[attr-defined]
         logger.addHandler(handler)
     elif handler.stream is not sys.stderr:
-        handler.setStream(sys.stderr)
+        # Assign directly rather than setStream() so a previously closed capture stream (e.g. pytest capsys) is not flushed.
+        handler.stream = sys.stderr
     return logger
 
 

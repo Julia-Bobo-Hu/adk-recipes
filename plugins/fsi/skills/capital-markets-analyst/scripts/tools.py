@@ -13,11 +13,12 @@ from collections.abc import Callable
 from decimal import Decimal, InvalidOperation
 import inspect
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from scripts import (
+    decimal_compute,
     edgar_xbrl_mcp,
     filing_compare,
     filing_text,
@@ -31,6 +32,9 @@ from scripts import (
     sheets_reported,
     sheets_sync,
 )
+
+if TYPE_CHECKING:
+    from google.adk.tools.tool_context import ToolContext
 
 WORKBOOK_SHEETS = ["Scenario_Control", "Portfolio_Shock_Model", "Supply_Chain_Graph", "Provenance_Audit"]
 MAX_REPORTED_QUERY_TICKERS = 20
@@ -271,6 +275,109 @@ class MarketMoveParams(BaseModel):
     oil_series: str = Field(
         default="DCOILWTICO",
         description="FRED oil/fuel series ID ('DCOILWTICO', 'DCOILBRENTEU', 'WJFUELUSGULF') or 'none' to leave oil_pct at '0'.",
+    )
+
+
+class ComputeValue(BaseModel):
+    """One named scalar or series input for compute_decimal."""
+
+    name: str = Field(
+        description="Valid Python identifier for this input (cannot collide with built-in function names), e.g. 'rev_2024'."
+    )
+    value: str = Field(
+        default="",
+        description="Single finite decimal string (e.g. '60922'). Set exactly one of value or non-empty series.",
+    )
+    series: list[str] = Field(
+        default_factory=list,
+        description="List of finite decimal strings (up to 256 items). Set exactly one of value or non-empty series.",
+    )
+
+
+class ComputeExpression(BaseModel):
+    """One named expression evaluated in order inside compute_decimal."""
+
+    name: str = Field(
+        description="Valid Python identifier for this result (downstream expressions in the batch can reference it by name)."
+    )
+    expr: str = Field(
+        description="Bounded arithmetic expression using +, -, *, /, **, allowlisted math functions "
+        "(sum, mean, median, min, max, count, abs, round(x, n), pct_change(new, old), "
+        "cagr(end_val, start_val, periods), ratio(num, den), weighted_avg(values, weights)), "
+        "and/or read-only session selectors (reported(ticker, field, fy='latest'), "
+        "col(field, fy='latest', tickers=None, skip_missing=False), fact(ticker, metric), prev(name))."
+    )
+    round_digits: int | None = Field(
+        default=None,
+        description="Optional ROUND_HALF_UP decimal places (-6 to 12) for the display value; null keeps the exact value.",
+    )
+    unit: str = Field(
+        default="",
+        description="Optional unit label echoed in the result (e.g. '%', 'USD millions', 'ratio', 'USD per share').",
+    )
+
+    @field_validator("round_digits", mode="before")
+    @classmethod
+    def _reject_bool_round_digits(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            return -99
+        return value
+
+
+class DecimalComputeParams(BaseModel):
+    """Parameters for bounded Decimal batch computation over explicit values or session tool outputs."""
+
+    expressions: list[ComputeExpression] = Field(
+        description="Ordered list of 1 to 32 named expressions evaluated sequentially in a private ROUND_HALF_UP Decimal context."
+    )
+    values: list[ComputeValue] = Field(
+        default_factory=list,
+        description="Optional explicit named scalar or series inputs copied from earlier tool outputs or the user question.",
+    )
+
+
+def compute_decimal(
+    params: DecimalComputeParams,
+    tool_context: ToolContext | None = None,
+) -> dict[str, Any]:
+    """Evaluate an ordered batch of bounded Decimal financial calculations with ROUND_HALF_UP precision.
+
+    Accepts explicit named inputs under ``values`` and/or read-only semantic selectors indexed from
+    prior tool outputs in the active session: ``reported(ticker, field, fy='latest')`` for
+    ``get_reported_financials`` figures, ``col(field, fy='latest', tickers=None, skip_missing=False)``
+    for ticker-aligned cross-issuer series, ``fact(ticker, metric)`` for
+    ``lookup_statutory_filing_facts`` XBRL metrics, and ``prev(name)`` for earlier ``compute_decimal``
+    results. Supports ``+``, ``-``, ``*``, ``/``, ``**`` and allowlisted functions ``sum``, ``mean``,
+    ``median``, ``min``, ``max``, ``count``, ``abs``, ``round``, ``pct_change``, ``cagr``, ``ratio``,
+    and ``weighted_avg``. Later expressions in the same batch read exact unrounded results of earlier
+    expressions. Echoes every selector-resolved operand in ``resolved_inputs`` and omitted sparse
+    entries in ``skipped_references``. Use it for multi-year cumulative growth, CAGRs, medians,
+    weighted averages, ratios, sums, differences, and cross-issuer aggregations over retrieved
+    figures. Do NOT use it to scale Item 7A market-risk sensitivities (use
+    ``scale_disclosed_sensitivity``), to override ``not_computed`` or ``not_stitched`` refusals, or
+    to compute over numbers quoted from raw filing text. Returns status="error" with
+    error_code="invalid_input", "invalid_expression", "division_by_zero", or "missing_reference".
+    """
+    turn_index: dict[str, Any] | None = None
+    if tool_context is not None:
+        events: Any = None
+        invocation_id = ""
+        get_inv = getattr(tool_context, "get_invocation_context", None)
+        if callable(get_inv):
+            inv = get_inv()
+            session = getattr(inv, "session", None)
+            events = getattr(session, "events", None)
+            invocation_id = str(getattr(inv, "invocation_id", "") or "")
+        else:
+            session = getattr(tool_context, "session", None)
+            events = getattr(session, "events", None)
+            invocation_id = str(getattr(tool_context, "invocation_id", "") or "")
+        if events is not None:
+            turn_index = decimal_compute.extract_turn_index(events, invocation_id)
+    return decimal_compute.evaluate_batch(
+        expressions=[expr.model_dump() for expr in params.expressions],
+        values=[val.model_dump() for val in params.values],
+        turn_index=turn_index,
     )
 
 
@@ -1044,6 +1151,12 @@ _TOOL_SPECS: dict[str, _ToolSpec] = {
             "not_available",
         ],
         {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": True},
+    ),
+    "compute_decimal": (
+        compute_decimal,
+        DecimalComputeParams,
+        ["rounding", "results", "resolved_inputs", "skipped_references", "resolved_inputs_truncated"],
+        {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     ),
 }
 

@@ -18,8 +18,9 @@ caught and missed in the planted-error tests.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, ROUND_HALF_UP
 import json
 import os
 import re
@@ -33,19 +34,33 @@ STATUS_NOT_RUN = "not_run"
 
 REVIEWER_MODEL_ENV = "FSI_REVIEWER_MODEL"
 REVIEW_SWITCH_ENV = "FSI_ANSWER_REVIEW"
+RULE1_NUDGE_ENV = "FSI_RULE1_NUDGE"
 # The model the planted-error test was run with. A reviewer other than the agent's own model is preferable.
 DEFAULT_REVIEWER_MODEL = "gemini-3.7-flash"
 REVIEW_HEADING = "Second-model review"
 MAX_PROBLEMS_SHOWN = 8
+SIDE_EFFECT_TOOLS = frozenset(
+    {
+        "write_scenario_to_sheet",
+        "write_reported_figures_to_sheet",
+        "export_formula_workbook",
+        "export_reported_workbook",
+    }
+)
 
 REVIEW_SYSTEM = (
     "You review an answer written by a financial analysis assistant. You are given the user's question, "
     "the tool calls the assistant made, the full tool outputs, and the answer. Do two things.\n\n"
     "1. Figures. Check every number in the answer. A number is supported when it appears in the tool "
-    "outputs, in the tool call arguments or in the question (rounding, and a change of unit such as "
-    "millions to billions, are fine) and it is attached to the right company, metric and period. Under "
-    "\"problems\" report every number that is unsupported or attached to the wrong thing. Do not report a "
-    "number that is supported.\n\n"
+    "outputs or in the question (rounding, and a change of unit such as millions to billions, are fine) "
+    "and it is attached to the right company, metric and period. Numeric arguments passed to tools "
+    "(including compute_decimal values and numeric literals inside compute_decimal expressions) are NOT "
+    "self-supporting evidence: every non-constant numeric operand passed to a tool must trace back to an "
+    "earlier data-tool output or the user's question (standard math and scaling constants such as 0, 1, "
+    "2, 100, 1000, and compounding period counts are exempt). If a tool was called with an unsupported "
+    "or mistyped operand, report both that operand and any derived figure that depends on it under "
+    "\"problems\". Also report every other number in the answer that is unsupported or attached to the "
+    "wrong thing. Do not report a number that is supported.\n\n"
     "2. Statements. Under \"unsourced_statements\" report every statement of fact about a named company "
     "that neither the tool outputs nor the question support: what its business is, an event, the reason "
     "for a change in its results, a plan, a risk it faces. Copy the statement from the answer word for "
@@ -82,6 +97,125 @@ REVIEW_SCHEMA = {
 
 _EMPHASIS_RE = re.compile(r"[*_`]+")
 _OFF = ("0", "false", "no", "off")
+_ON = ("1", "true", "yes", "on")
+
+# Precompiled regexes for deterministic Rule 1 prose-math detection.
+_URL_RE = re.compile(r"https?://[^\s\)\]>]+", re.IGNORECASE)
+_ACCESSION_RE = re.compile(r"\b\d{8,10}-\d{2}-\d{6}\b|\b\d{18}\b")
+_ISO_TIMESTAMP_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)?\b")
+_WRITTEN_DATE_RE = re.compile(
+    r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
+    r"\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,?\s+\d{4})?\b|"
+    r"\b\d{1,2}(?:st|nd|rd|th)?\s+"
+    r"(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
+    r"Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)\.?\s+\d{4}\b",
+    re.IGNORECASE,
+)
+_CIK_RE = re.compile(r"\bCIK\s*[:#]?\s*\d{4,10}\b|\b0\d{9}\b", re.IGNORECASE)
+_HEX_HASH_RE = re.compile(r"\b(?=[0-9a-fA-F]{12,64}\b)(?=.*[a-fA-F])(?=.*\d)[0-9a-fA-F]+\b")
+_FY_RANGE_RE = re.compile(r"\bFY\s*\d{2,4}(?:\s*[-–/]\s*(?:FY)?\d{2,4})?\b", re.IGNORECASE)
+_QUARTER_RE = re.compile(r"\bQ[1-4](?:\s*(?:FY)?\d{2,4})?\b", re.IGNORECASE)
+_FORM_RE = re.compile(r"\b(?:Form\s+)?(?:10-K(?:/A)?|10-KT|10-Q(?:/A)?|8-K(?:/A)?|20-F|S-[13]|DEF\s*14A)\b", re.IGNORECASE)
+_LABEL_NUM_RE = re.compile(
+    r"\b(?:Item|Rule|Note|ASC|ASU|Part|Section|Exhibit|Table|Tier|Hop|Order|Step|Case)\s+\d+[A-Za-z]?(?:-\d+)?\b",
+    re.IGNORECASE,
+)
+_INDEX_NAME_RE = re.compile(r"\b(?:S&P\s*500|Fortune\s*500|Russell\s*\d{3,4}|G20)\b", re.IGNORECASE)
+_ORDINAL_RE = re.compile(r"\b\d+(?:st|nd|rd|th)\b", re.IGNORECASE)
+_LIST_MARKER_RE = re.compile(r"^\s*\d+\.\s+", re.MULTILINE)
+_IDENT_WITH_DIGIT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_-]*\d+[A-Za-z0-9_-]*\b")
+_MASK_RE = re.compile(
+    "|".join(
+        [
+            _URL_RE.pattern,
+            _ACCESSION_RE.pattern,
+            _ISO_TIMESTAMP_RE.pattern,
+            _WRITTEN_DATE_RE.pattern,
+            _CIK_RE.pattern,
+            _HEX_HASH_RE.pattern,
+            _FY_RANGE_RE.pattern,
+            _QUARTER_RE.pattern,
+            _FORM_RE.pattern,
+            _LABEL_NUM_RE.pattern,
+            _INDEX_NAME_RE.pattern,
+            _ORDINAL_RE.pattern,
+            _LIST_MARKER_RE.pattern,
+            _IDENT_WITH_DIGIT_RE.pattern,
+        ]
+    ),
+    re.IGNORECASE | re.MULTILINE,
+)
+
+_HAS_DIGIT_RE = re.compile(r"\d")
+_PROSE_TOKEN_RE = re.compile(
+    r"(?:"
+    r"(?P<acct_open>\(\s*)(?P<acct_curr>\$)(?P<acct_num>\d{1,3}(?:,\d{3})+|\d+)(?P<acct_frac>\.\d+)?"
+    r"(?P<acct_scale>\s*(?:trillions?|billions?|millions?|thousands?)|[KMBT](?![A-Za-z]))?\s*\)"
+    r"|"
+    r"(?<![A-Za-z0-9_.])"
+    r"(?:"
+    r"(?P<sign_pre>[+-])?\s*(?P<curr_pre>\$|USD\s+)(?P<sign_mid>[+-])?"
+    r"|"
+    r"(?P<sign_bare>[+-])?"
+    r")"
+    r"(?P<num>\d{1,3}(?:,\d{3})+|\d+)(?P<frac>\.\d+)?"
+    r"(?:"
+    r"(?P<pct>\s*%(?!\w)|\s+percent\b|\s+percentage\s+points?\b|\s+pp\b)"
+    r"|(?P<bps>\s*bps?\b|\s+basis\s+points?\b)"
+    r"|(?P<mult>x\b)"
+    r"|(?P<scale>\s+(?:trillions?|billions?|millions?|thousands?)\b|[KMBT](?![A-Za-z]))"
+    r")?"
+    r"(?![A-Za-z0-9_])"
+    r")",
+    re.IGNORECASE,
+)
+
+_SCALE_TO_MULT: dict[str, tuple[str, Decimal]] = {
+    "k": ("K", Decimal("1000")),
+    "thousand": ("K", Decimal("1000")),
+    "thousands": ("K", Decimal("1000")),
+    "m": ("M", Decimal("1000000")),
+    "million": ("M", Decimal("1000000")),
+    "millions": ("M", Decimal("1000000")),
+    "b": ("B", Decimal("1000000000")),
+    "billion": ("B", Decimal("1000000000")),
+    "billions": ("B", Decimal("1000000000")),
+    "t": ("T", Decimal("1000000000000")),
+    "trillion": ("T", Decimal("1000000000000")),
+    "trillions": ("T", Decimal("1000000000000")),
+}
+
+_METADATA_KEYS = frozenset(
+    {
+        "cik",
+        "accession_number",
+        "excerpt_sha256",
+        "facts_sha256",
+        "filing_doc_id",
+        "url",
+        "source_url",
+        "sheet_url",
+        "comparison_tab_url",
+        "retrieved_at_utc",
+        "sha256",
+        "doc_id",
+        "path",
+        "period_start",
+        "period_end",
+        "as_of",
+        "filing_date",
+        "fiscal_year",
+    }
+)
+_ZERO_WORD_RE = re.compile(r"\b(?:unchanged|zero|flat|no\s+change)\b", re.IGNORECASE)
+_DOWN_WORD_RE = re.compile(
+    r"\b(?:cut|cuts|fall|falls|fell|drop|drops|dropped|decline|declines|declined|decrease|decreases|decreased|lower|down|negative)\b",
+    re.IGNORECASE,
+)
+_ONE_MILLION = Decimal("1000000")
+_ONE_HUNDRED = Decimal("100")
+_TEN_THOUSAND = Decimal("10000")
 
 
 @dataclass(frozen=True)
@@ -123,9 +257,306 @@ def review_enabled() -> bool:
     return os.environ.get(REVIEW_SWITCH_ENV, "").strip().lower() not in _OFF
 
 
+def rule1_nudge_enabled() -> bool:
+    """True only when ``FSI_RULE1_NUDGE`` explicitly opts into the 1-shot runner follow-up turn."""
+    return os.environ.get(RULE1_NUDGE_ENV, "").strip().lower() in _ON
+
+
+def rule1_nudge_prompt(flagged_tokens: Sequence[str]) -> str:
+    """Deterministic corrective follow-up prompt listing ungrounded prose numbers for ``compute_decimal``."""
+    shown = ", ".join(str(tok) for tok in list(flagged_tokens)[:12])
+    return (
+        f"Your previous answer contained numeric figure(s) not returned directly by a tool: {shown}. "
+        "Under Rule 1, never do arithmetic or unit conversions in prose. Call compute_decimal "
+        "(using reported(), col(), fact(), or explicit values from earlier tool outputs) to compute "
+        "every derived figure, or remove any ungrounded figure, and return a corrected final answer "
+        "preserving all required citations and warnings."
+    )
+
+
+@dataclass(frozen=True)
+class _ParsedToken:
+    raw: str
+    value: Decimal
+    decimals: int
+    kind: str  # "plain", "x", "pct", "bps", "currency", "currency_scaled", "scaled"
+    scale_label: str  # "", "K", "M", "B", "T"
+    scale_mult: Decimal | None
+    explicit_negative: bool
+    explicit_positive: bool
+
+
+def _mask_non_numeric_spans(text: str) -> str:
+    """Replace URLs, dates, accession numbers, CIKs, hashes, labels, and ordinals with spaces."""
+    return _MASK_RE.sub(" ", text)
+
+
+def _extract_prose_tokens(text: str, *, apply_prose_exclusions: bool) -> list[_ParsedToken]:
+    masked = _mask_non_numeric_spans(_plain(text))
+    tokens: list[_ParsedToken] = []
+    for match in _PROSE_TOKEN_RE.finditer(masked):
+        raw = match.group(0).strip()
+        if match.group("acct_open"):
+            num_str = match.group("acct_num").replace(",", "")
+            frac_str = match.group("acct_frac") or ""
+            scale_raw = (match.group("acct_scale") or "").strip().lower()
+            explicit_negative = True
+            explicit_positive = False
+            is_currency = True
+            pct_hit = False
+            bps_hit = False
+            mult_hit = False
+        else:
+            num_str = match.group("num").replace(",", "")
+            frac_str = match.group("frac") or ""
+            sign_raw = match.group("sign_pre") or match.group("sign_mid") or match.group("sign_bare") or ""
+            explicit_negative = sign_raw == "-"
+            explicit_positive = sign_raw == "+"
+            is_currency = bool(match.group("curr_pre"))
+            pct_hit = bool(match.group("pct"))
+            bps_hit = bool(match.group("bps"))
+            mult_hit = bool(match.group("mult"))
+            scale_raw = (match.group("scale") or "").strip().lower()
+
+        digits = f"{num_str}{frac_str}"
+        try:
+            magnitude = Decimal(digits)
+        except InvalidOperation:
+            continue
+        if not magnitude.is_finite():
+            continue
+        value = -magnitude if explicit_negative else magnitude
+        decimals = len(frac_str) - 1 if frac_str else 0
+
+        scale_label = ""
+        scale_mult: Decimal | None = None
+        if scale_raw and scale_raw in _SCALE_TO_MULT:
+            scale_label, scale_mult = _SCALE_TO_MULT[scale_raw]
+
+        if pct_hit:
+            kind = "pct"
+        elif bps_hit:
+            kind = "bps"
+        elif mult_hit:
+            kind = "x"
+        elif is_currency and scale_mult is not None:
+            kind = "currency_scaled"
+        elif is_currency:
+            kind = "currency"
+        elif scale_mult is not None:
+            kind = "scaled"
+        else:
+            kind = "plain"
+
+        if apply_prose_exclusions and kind == "plain" and decimals == 0:
+            # Exclude standalone calendar years (2000-2035) and small bare integers (0-30).
+            if not explicit_negative and not explicit_positive and (0 <= magnitude <= 30 or 2000 <= magnitude <= 2035):
+                continue
+        tokens.append(
+            _ParsedToken(
+                raw=raw,
+                value=value,
+                decimals=decimals,
+                kind=kind,
+                scale_label=scale_label,
+                scale_mult=scale_mult,
+                explicit_negative=explicit_negative,
+                explicit_positive=explicit_positive,
+            )
+        )
+    return tokens
+
+
+def _harvest_free_text(
+    text: str,
+    grounded_scalars: set[Decimal],
+    verbatim_scaled: set[tuple[Decimal, str, str]],
+    *,
+    is_question: bool = False,
+) -> None:
+    """Harvest numeric literals from free-text excerpts and questions without converting units."""
+    if is_question and _ZERO_WORD_RE.search(text):
+        grounded_scalars.add(Decimal("0"))
+    if not _HAS_DIGIT_RE.search(text):
+        return
+    has_down_word = is_question and bool(_DOWN_WORD_RE.search(text))
+    for tok in _extract_prose_tokens(text, apply_prose_exclusions=False):
+        verbatim_scaled.add((tok.value, tok.kind, tok.scale_label))
+        if tok.kind in ("plain", "x", "pct", "bps", "currency"):
+            grounded_scalars.add(tok.value)
+            if has_down_word and tok.kind in ("bps", "pct") and tok.value > 0:
+                grounded_scalars.add(-tok.value)
+                verbatim_scaled.add((-tok.value, tok.kind, tok.scale_label))
+        elif tok.kind in ("currency_scaled", "scaled") and tok.scale_label == "M":
+            # Amounts already stated in millions match USD-millions structured scale directly.
+            grounded_scalars.add(tok.value)
+
+
+def _harvest_object(
+    obj: Any,
+    grounded_scalars: set[Decimal],
+    verbatim_scaled: set[tuple[Decimal, str, str]],
+) -> None:
+    if obj is None or isinstance(obj, bool):
+        return
+    if isinstance(obj, int):
+        grounded_scalars.add(Decimal(obj))
+        return
+    if isinstance(obj, float):
+        try:
+            d = Decimal(str(obj))
+        except InvalidOperation:
+            return
+        if d.is_finite():
+            grounded_scalars.add(d)
+        return
+    if isinstance(obj, Decimal):
+        if obj.is_finite():
+            grounded_scalars.add(obj)
+        return
+    if isinstance(obj, str):
+        stripped = obj.strip()
+        if not stripped or not _HAS_DIGIT_RE.search(stripped):
+            return
+        compact = stripped.replace(",", "")
+        try:
+            d = Decimal(compact)
+            if d.is_finite():
+                grounded_scalars.add(d)
+                return
+        except InvalidOperation:
+            pass
+        _harvest_free_text(stripped, grounded_scalars, verbatim_scaled)
+        return
+    if isinstance(obj, Mapping):
+        for k, v in obj.items():
+            if isinstance(k, str) and k.strip().lower() in _METADATA_KEYS:
+                continue
+            _harvest_object(v, grounded_scalars, verbatim_scaled)
+        return
+    if isinstance(obj, (list, tuple)):
+        for item in obj:
+            _harvest_object(item, grounded_scalars, verbatim_scaled)
+
+
+def _matches_quantized(candidate: Decimal, target: Decimal, quant: Decimal, *, require_sign: bool, want_positive: bool) -> bool:
+    if require_sign:
+        comp = candidate
+    elif want_positive:
+        if candidate < 0:
+            return False
+        comp = candidate
+    else:
+        comp = abs(candidate)
+    try:
+        if comp.quantize(quant, rounding=ROUND_HALF_UP) == target:
+            return True
+        if comp.quantize(quant, rounding=ROUND_HALF_EVEN) == target:
+            return True
+    except InvalidOperation:
+        return False
+    return False
+
+
+def _token_is_grounded(
+    tok: _ParsedToken,
+    grounded_scalars: set[Decimal],
+    grounded_abs: set[Decimal],
+    verbatim_scaled: set[tuple[Decimal, str, str]],
+) -> bool:
+    target = tok.value
+    require_sign = tok.explicit_negative
+    want_pos = tok.explicit_positive
+
+    # O(1) exact fast path before quantization scan.
+    if tok.kind in ("plain", "x", "pct", "bps", "currency"):
+        if require_sign:
+            if target in grounded_scalars:
+                return True
+        elif want_pos:
+            if target >= 0 and target in grounded_scalars:
+                return True
+        else:
+            if target in grounded_abs:
+                return True
+    elif tok.kind in ("currency_scaled", "scaled") and tok.scale_label == "M":
+        if (require_sign and target in grounded_scalars) or (not require_sign and not want_pos and target in grounded_abs):
+            return True
+    if (target, tok.kind, tok.scale_label) in verbatim_scaled:
+        return True
+
+    quant = Decimal(1).scaleb(-tok.decimals)
+
+    # Direct match against verbatim excerpts/question tokens of the same scale/kind (protects Rule 18 quotes).
+    for v_val, v_kind, v_scale in verbatim_scaled:
+        same_unit = (tok.scale_label == v_scale) and (
+            tok.kind == v_kind
+            or (tok.kind in ("currency_scaled", "scaled") and v_kind in ("currency_scaled", "scaled"))
+            or (tok.kind in ("plain", "currency", "x") and v_kind in ("plain", "currency", "x"))
+        )
+        if same_unit and _matches_quantized(v_val, target, quant, require_sign=require_sign, want_positive=want_pos):
+            return True
+
+    # Unit-scale-aware matching against structured tool scalars (convert grounded g into prose unit before quantizing).
+    for g in grounded_scalars:
+        if tok.kind in ("plain", "x"):
+            candidates = (g,)
+        elif tok.kind == "pct":
+            candidates = (g, g * _ONE_HUNDRED)
+        elif tok.kind == "bps":
+            candidates = (g, g * _TEN_THOUSAND)
+        elif tok.kind == "currency":
+            candidates = (g, g * _ONE_MILLION)
+        elif tok.kind in ("currency_scaled", "scaled") and tok.scale_mult is not None:
+            candidates = (g * _ONE_MILLION / tok.scale_mult, g / tok.scale_mult)
+        else:
+            candidates = (g,)
+        for cand in candidates:
+            if _matches_quantized(cand, target, quant, require_sign=require_sign, want_positive=want_pos):
+                return True
+    return False
+
+
+def detect_ungrounded_prose_numbers(
+    answer: str,
+    tool_results: Sequence[Mapping[str, Any]],
+    question: str,
+) -> list[str]:
+    """Return deduplicated prose numeric tokens not grounded in ``tool_results`` or ``question``.
+
+    Pure deterministic check (target ``< 5 ms``) converting grounded values into each prose
+    token's unit scale prior to rounding under ``ROUND_HALF_UP`` or ``ROUND_HALF_EVEN``.
+    """
+    if not answer or not answer.strip():
+        return []
+    grounded_scalars: set[Decimal] = set()
+    verbatim_scaled: set[tuple[Decimal, str, str]] = set()
+
+    if question:
+        _harvest_free_text(question, grounded_scalars, verbatim_scaled, is_question=True)
+    for entry in tool_results:
+        if not isinstance(entry, Mapping):
+            continue
+        resp = entry.get("response") if "response" in entry else entry
+        if not isinstance(resp, Mapping) or resp.get("status") == "error":
+            continue
+        _harvest_object(resp, grounded_scalars, verbatim_scaled)
+
+    grounded_abs = {abs(g) for g in grounded_scalars}
+    flagged: list[str] = []
+    seen: set[str] = set()
+    for tok in _extract_prose_tokens(answer, apply_prose_exclusions=True):
+        if _token_is_grounded(tok, grounded_scalars, grounded_abs, verbatim_scaled):
+            continue
+        if tok.raw not in seen:
+            seen.add(tok.raw)
+            flagged.append(tok.raw)
+    return flagged
+
+
 def _plain(text: str) -> str:
     """The answer without Markdown emphasis, so that a bold marker is not read as part of a number."""
-    cleaned = _EMPHASIS_RE.sub("", text)
+    cleaned = _EMPHASIS_RE.sub("", text).replace("{,}", ",")
     for dash in ("\u2212", "\u2013", "\u2014"):
         cleaned = cleaned.replace(dash, "-")
     return cleaned
