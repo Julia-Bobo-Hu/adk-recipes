@@ -8,11 +8,11 @@ book, so the graph query has data. The audit tables are never written or cleared
 from __future__ import annotations
 
 import argparse
-from decimal import Decimal
 import json
 import os
-from pathlib import Path
 import sys
+from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
@@ -22,7 +22,9 @@ if str(SKILL_ROOT) not in sys.path:
 from scripts import fsi_engine  # noqa: E402
 
 
-def generate_provisioning_ddl(project_id: str, dataset_id: str, graph_name: str) -> str:
+def generate_provisioning_ddl(
+    project_id: str, dataset_id: str, graph_name: str
+) -> str:
     """Build complete BigQuery schema + ISO GQL Property Graph DDL statements."""
     fq = f"`{project_id}.{dataset_id}`"
     base_tables = f"""CREATE SCHEMA IF NOT EXISTS {fq} OPTIONS(location="us-central1");
@@ -88,7 +90,13 @@ CREATE TABLE IF NOT EXISTS {fq}.signoff_refusals (
   refusal_reason STRING NOT NULL
 );
 """
-    return base_tables + "\n" + fsi_engine.generate_bigquery_graph_sql(project_id, dataset_id, graph_name)
+    return (
+        base_tables
+        + "\n"
+        + fsi_engine.generate_bigquery_graph_sql(
+            project_id, dataset_id, graph_name
+        )
+    )
 
 
 def split_provisioning_statements(ddl: str) -> list[str]:
@@ -101,7 +109,9 @@ def split_provisioning_statements(ddl: str) -> list[str]:
     statements: list[str] = []
     for chunk in ddl.split(";"):
         body = "\n".join(
-            line for line in chunk.splitlines() if not line.strip().startswith("--")
+            line
+            for line in chunk.splitlines()
+            if not line.strip().startswith("--")
         ).strip()
         if body and not body.upper().startswith("SELECT"):
             statements.append(body)
@@ -112,7 +122,14 @@ def _sql_string(value: Any) -> str:
     """A BigQuery string literal, or NULL."""
     if value is None:
         return "NULL"
-    return "'" + str(value).replace("\\", "\\\\").replace("'", "\\'").replace("\n", " ") + "'"
+    return (
+        "'"
+        + str(value)
+        .replace("\\", "\\\\")
+        .replace("'", "\\'")
+        .replace("\n", " ")
+        + "'"
+    )
 
 
 def _sql_numeric(value: Any) -> str:
@@ -151,7 +168,9 @@ def generate_sample_load_statements(
                 _sql_string(company["cik"]),
                 _sql_string(company["sector"]),
                 _sql_string(company["filing_doc_id"]),
-                _sql_string((company.get("filing") or {}).get("accession_number")),
+                _sql_string(
+                    (company.get("filing") or {}).get("accession_number")
+                ),
                 _sql_string(company["excerpt_sha256"]),
                 _sql_numeric(company["xbrl"]["revenue_m"]),
                 _sql_numeric(company["xbrl"]["effective_tax_rate"]),
@@ -182,13 +201,14 @@ def generate_sample_load_statements(
         for edge in data["supply_chain_edges"]
     ]
     return [
-        f"DELETE FROM {fq}.supply_chain_edges WHERE TRUE",
-        f"DELETE FROM {fq}.sp500_companies WHERE TRUE",
+        f"DELETE FROM {fq}.supply_chain_edges WHERE TRUE",  # noqa: S608 - BigQuery DDL with validated identifiers
+        f"DELETE FROM {fq}.sp500_companies WHERE TRUE",  # noqa: S608 - BigQuery DDL with validated identifiers
         f"INSERT INTO {fq}.sp500_companies (ticker, name, cik, sector, filing_doc_id, accession_number, "
         "excerpt_sha256, revenue_m, effective_tax_rate, diluted_shares_m, diluted_eps, long_term_debt_m) VALUES\n"
         + ",\n".join(company_rows),
         f"INSERT INTO {fq}.supply_chain_edges (edge_id, src_ticker, dst_ticker, relationship, revenue_share_pct, "
-        "share_note, doc_id, section, verbatim_quote) VALUES\n" + ",\n".join(edge_rows),
+        "share_note, doc_id, section, verbatim_quote) VALUES\n"
+        + ",\n".join(edge_rows),
     ]
 
 
@@ -206,7 +226,11 @@ def run_setup(
     tables after the tables and the graph exist.
     """
     ddl = generate_provisioning_ddl(project_id, dataset_id, graph_name)
-    load_statements = generate_sample_load_statements(project_id, dataset_id) if load_sample else []
+    load_statements = (
+        generate_sample_load_statements(project_id, dataset_id)
+        if load_sample
+        else []
+    )
     if dry_run:
         return {
             "status": "dry_run_ready",
@@ -240,12 +264,29 @@ def run_setup(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Provision GCP Full Setup for Capital Markets Analyst")
-    parser.add_argument("--project", default=os.environ.get("GOOGLE_CLOUD_PROJECT", "your-gcp-project"))
-    parser.add_argument("--dataset", default=os.environ.get("FSI_BQ_DATASET", "fsi_capital_markets"))
-    parser.add_argument("--graph", default=os.environ.get("FSI_BQ_GRAPH_NAME", "disclosed_supply_chain_graph"))
-    parser.add_argument("--spec", default="", help="Optional path to ./design-spec.md")
-    parser.add_argument("--execute", action="store_true", help="Execute DDL against GCP via ADC")
+    parser = argparse.ArgumentParser(
+        description="Provision GCP Full Setup for Capital Markets Analyst"
+    )
+    parser.add_argument(
+        "--project",
+        default=os.environ.get("GOOGLE_CLOUD_PROJECT", "your-gcp-project"),
+    )
+    parser.add_argument(
+        "--dataset",
+        default=os.environ.get("FSI_BQ_DATASET", "fsi_capital_markets"),
+    )
+    parser.add_argument(
+        "--graph",
+        default=os.environ.get(
+            "FSI_BQ_GRAPH_NAME", "disclosed_supply_chain_graph"
+        ),
+    )
+    parser.add_argument(
+        "--spec", default="", help="Optional path to ./design-spec.md"
+    )
+    parser.add_argument(
+        "--execute", action="store_true", help="Execute DDL against GCP via ADC"
+    )
     parser.add_argument(
         "--load-sample",
         action="store_true",

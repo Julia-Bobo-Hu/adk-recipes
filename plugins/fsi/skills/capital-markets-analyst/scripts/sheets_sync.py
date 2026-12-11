@@ -25,11 +25,11 @@ service account. The only scope requested is the Google Sheets scope. ``google-a
 
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
 import functools
 import os
 import re
 import time
+from decimal import Decimal, InvalidOperation
 from typing import Any, Protocol
 
 from scripts import fsi_engine, model_exporter
@@ -106,7 +106,13 @@ class SheetsClient(Protocol):
 class GoogleSheetsClient:
     """The Google Sheets API v4 over an authorised HTTPS session. Keyless; see the module docstring."""
 
-    def __init__(self, spreadsheet_id: str, *, service_account: str | None = None, session: Any | None = None) -> None:
+    def __init__(
+        self,
+        spreadsheet_id: str,
+        *,
+        service_account: str | None = None,
+        session: Any | None = None,
+    ) -> None:
         self.spreadsheet_id = spreadsheet_id
         self.service_account = service_account
         self._session = session
@@ -131,21 +137,35 @@ class GoogleSheetsClient:
         return self._session
 
     def _call(
-        self, method: str, path: str = "", *, params: dict[str, Any] | None = None, body: dict[str, Any] | None = None
+        self,
+        method: str,
+        path: str = "",
+        *,
+        params: dict[str, Any] | None = None,
+        body: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         identity = self.service_account or "the identity this skill runs as"
         try:
             response = self._authorised_session().request(
-                method, f"{API_ROOT}/{self.spreadsheet_id}{path}", params=params, json=body, timeout=TIMEOUT_SECONDS
+                method,
+                f"{API_ROOT}/{self.spreadsheet_id}{path}",
+                params=params,
+                json=body,
+                timeout=TIMEOUT_SECONDS,
             )
-        except Exception as exc:  # noqa: BLE001 - credentials and network failures become one tool error
+        except Exception as exc:
             raise SheetsError(
-                "sheets_unreachable", f"Google Sheets could not be reached as {identity}: {type(exc).__name__}: {exc}"[:400]
+                "sheets_unreachable",
+                f"Google Sheets could not be reached as {identity}: {type(exc).__name__}: {exc}"[
+                    :400
+                ],
             ) from exc
         if response.status_code == 200:
             return dict(response.json())
         try:
-            detail = str((response.json().get("error") or {}).get("message") or "")
+            detail = str(
+                (response.json().get("error") or {}).get("message") or ""
+            )
         except ValueError:
             detail = response.text[:200]
         if response.status_code == 403:
@@ -155,8 +175,14 @@ class GoogleSheetsClient:
                 f"Google Sheets API is enabled. ({detail[:200]})",
             )
         if response.status_code == 404:
-            raise SheetsError("sheet_not_found", f"No spreadsheet with the configured id is visible to {identity}.")
-        raise SheetsError("sheets_api_error", f"Google Sheets returned HTTP {response.status_code}: {detail[:300]}")
+            raise SheetsError(
+                "sheet_not_found",
+                f"No spreadsheet with the configured id is visible to {identity}.",
+            )
+        raise SheetsError(
+            "sheets_api_error",
+            f"Google Sheets returned HTTP {response.status_code}: {detail[:300]}",
+        )
 
     def describe(self) -> dict[str, Any]:
         fields = "spreadsheetUrl,properties(title,locale),sheets.properties(sheetId,title)"
@@ -168,23 +194,38 @@ class GoogleSheetsClient:
             "title": properties.get("title", ""),
             "locale": properties.get("locale", ""),
             "tabs": [tab["title"] for tab in tabs],
-            "tab_ids": {tab["title"]: int(tab.get("sheetId", 0)) for tab in tabs},
+            "tab_ids": {
+                tab["title"]: int(tab.get("sheetId", 0)) for tab in tabs
+            },
         }
 
     def add_tabs(self, titles: list[str]) -> None:
-        requests = [{"addSheet": {"properties": {"title": title}}} for title in titles]
+        requests = [
+            {"addSheet": {"properties": {"title": title}}} for title in titles
+        ]
         self._call("POST", ":batchUpdate", body={"requests": requests})
 
     def clear(self, ranges: list[str]) -> None:
         self._call("POST", "/values:batchClear", body={"ranges": ranges})
 
     def write(self, data: list[dict[str, Any]]) -> int:
-        written = self._call("POST", "/values:batchUpdate", body={"valueInputOption": "USER_ENTERED", "data": data})
+        written = self._call(
+            "POST",
+            "/values:batchUpdate",
+            body={"valueInputOption": "USER_ENTERED", "data": data},
+        )
         return int(written.get("totalUpdatedCells") or 0)
 
     def read(self, ranges: list[str]) -> list[list[list[Any]]]:
-        found = self._call("GET", "/values:batchGet", params={"ranges": ranges, "valueRenderOption": "UNFORMATTED_VALUE"})
-        return [list(value_range.get("values") or []) for value_range in found.get("valueRanges") or []]
+        found = self._call(
+            "GET",
+            "/values:batchGet",
+            params={"ranges": ranges, "valueRenderOption": "UNFORMATTED_VALUE"},
+        )
+        return [
+            list(value_range.get("values") or [])
+            for value_range in found.get("valueRanges") or []
+        ]
 
     def format(self, requests: list[dict[str, Any]]) -> None:
         self._call("POST", ":batchUpdate", body={"requests": requests})
@@ -200,7 +241,9 @@ def sheet_id_from(text: str) -> str | None:
 
 
 @functools.lru_cache(maxsize=8)
-def _google_client(sheet_id: str, service_account: str | None) -> GoogleSheetsClient:
+def _google_client(
+    sheet_id: str, service_account: str | None
+) -> GoogleSheetsClient:
     """One client per Sheet and identity, kept for the life of the process: its session renews its own token."""
     return GoogleSheetsClient(sheet_id, service_account=service_account)
 
@@ -220,7 +263,10 @@ def client_for(sheet: str, service_account: str | None = None) -> SheetsClient:
         )
     sheet_id = sheet_id_from(configured)
     if sheet_id is None:
-        raise SheetsError("sheet_not_configured", f"{SHEET_ID_ENV} is neither a spreadsheet id nor a Google Sheets link.")
+        raise SheetsError(
+            "sheet_not_configured",
+            f"{SHEET_ID_ENV} is neither a spreadsheet id nor a Google Sheets link.",
+        )
     return _google_client(sheet_id, (service_account or "").strip() or None)
 
 
@@ -230,7 +276,10 @@ def client_from_env() -> SheetsClient:
     Raises:
         SheetsError: ``FSI_SHEET_ID`` is unset, or is neither an id nor a link (``sheet_not_configured``).
     """
-    return client_for(os.environ.get(SHEET_ID_ENV, ""), os.environ.get(SERVICE_ACCOUNT_ENV, ""))
+    return client_for(
+        os.environ.get(SHEET_ID_ENV, ""),
+        os.environ.get(SERVICE_ACCOUNT_ENV, ""),
+    )
 
 
 def row_pace_seconds(default: float = 0.0) -> float:
@@ -301,10 +350,14 @@ def _same_input(sheet_value: Any, filing_value: Any) -> bool:
     expected, found = _as_decimal(filing_value), _as_decimal(sheet_value)
     if expected is None:
         return str(sheet_value).strip() == str(filing_value).strip()
-    return found is not None and abs(found - expected) <= max(INPUT_TOLERANCE, abs(expected) * INPUT_TOLERANCE)
+    return found is not None and abs(found - expected) <= max(
+        INPUT_TOLERANCE, abs(expected) * INPUT_TOLERANCE
+    )
 
 
-def reconcile(sheet_rows: list[list[Any]], analysis: dict[str, Any]) -> dict[str, Any]:
+def reconcile(
+    sheet_rows: list[list[Any]], analysis: dict[str, Any]
+) -> dict[str, Any]:
     """Compare the model tab, as read from the Sheet, with the Python engine's result for the same scenario.
 
     Args:
@@ -332,7 +385,14 @@ def reconcile(sheet_rows: list[list[Any]], analysis: dict[str, Any]) -> dict[str
     for expected in grid["rows"]:
         ticker = expected["ticker"]
         if ticker not in by_ticker:
-            mismatches.append({"ticker": ticker, "cell": MODEL_TAB, "sheet_value": "(row missing)", "engine_value": "holding of the book"})
+            mismatches.append(
+                {
+                    "ticker": ticker,
+                    "cell": MODEL_TAB,
+                    "sheet_value": "(row missing)",
+                    "engine_value": "holding of the book",
+                }
+            )
             continue
         sheet_row_number, row = by_ticker[ticker]
         findings_before = len(edited) + len(mismatches)
@@ -354,7 +414,10 @@ def reconcile(sheet_rows: list[list[Any]], analysis: dict[str, Any]) -> dict[str
                 same = str(found).strip() == str(engine_value)
             else:
                 number = _as_decimal(found)
-                same = number is not None and abs(number - Decimal(str(engine_value))) <= tolerance
+                same = (
+                    number is not None
+                    and abs(number - Decimal(str(engine_value))) <= tolerance
+                )
             if not same:
                 mismatches.append(
                     {
@@ -375,13 +438,15 @@ def reconcile(sheet_rows: list[list[Any]], analysis: dict[str, Any]) -> dict[str
         "edited_inputs": edited[:MAX_LISTED],
         "mismatch_count": len(mismatches),
         "mismatches": mismatches[:MAX_LISTED],
-        "unexpected_tickers": sorted(ticker for ticker in by_ticker if ticker not in holdings)[:MAX_LISTED],
+        "unexpected_tickers": sorted(
+            ticker for ticker in by_ticker if ticker not in holdings
+        )[:MAX_LISTED],
     }
 
 
 # Number formats of the model tab: column index -> (type, pattern).
 _NUMBER_FORMATS: dict[int, tuple[str, str]] = {
-    **{index: ("NUMBER", "#,##0.00") for index in (3, 5, 6, 7, 8, 10)},
+    **dict.fromkeys((3, 5, 6, 7, 8, 10), ("NUMBER", "#,##0.00")),
     9: ("PERCENT", "0.0%"),
     11: ("NUMBER", "#,##0.0"),
     12: ("NUMBER", "0.0000"),
@@ -390,7 +455,9 @@ _NUMBER_FORMATS: dict[int, tuple[str, str]] = {
 _INPUT_CELL_COLOUR = {"red": 1.0, "green": 0.95, "blue": 0.6}
 
 
-def format_requests(tab_ids: dict[str, int], holdings: int) -> list[dict[str, Any]]:
+def format_requests(
+    tab_ids: dict[str, int], holdings: int
+) -> list[dict[str, Any]]:
     """The look of the two managed tabs: bold headers, a frozen header row, number formats and the two input cells.
 
     Display only. The values, and what ``read_scenario`` reads back, are the same with or without it.
@@ -398,27 +465,65 @@ def format_requests(tab_ids: dict[str, int], holdings: int) -> list[dict[str, An
     """
     control, model = tab_ids[CONTROL_TAB], tab_ids[MODEL_TAB]
 
-    def cells(sheet_id: int, rows: tuple[int, int], columns: tuple[int, int] | None = None) -> dict[str, int]:
-        found = {"sheetId": sheet_id, "startRowIndex": rows[0], "endRowIndex": rows[1]}
+    def cells(
+        sheet_id: int,
+        rows: tuple[int, int],
+        columns: tuple[int, int] | None = None,
+    ) -> dict[str, int]:
+        found = {
+            "sheetId": sheet_id,
+            "startRowIndex": rows[0],
+            "endRowIndex": rows[1],
+        }
         if columns is not None:
-            found.update({"startColumnIndex": columns[0], "endColumnIndex": columns[1]})
+            found.update(
+                {"startColumnIndex": columns[0], "endColumnIndex": columns[1]}
+            )
         return found
 
-    bold = {"userEnteredFormat": {"textFormat": {"bold": True}, "wrapStrategy": "WRAP", "verticalAlignment": "BOTTOM"}}
-    bold_fields = "userEnteredFormat(textFormat.bold,wrapStrategy,verticalAlignment)"
+    bold = {
+        "userEnteredFormat": {
+            "textFormat": {"bold": True},
+            "wrapStrategy": "WRAP",
+            "verticalAlignment": "BOTTOM",
+        }
+    }
+    bold_fields = (
+        "userEnteredFormat(textFormat.bold,wrapStrategy,verticalAlignment)"
+    )
     requests: list[dict[str, Any]] = [
-        {"repeatCell": {"range": cells(model, (0, 1)), "cell": bold, "fields": bold_fields}},
-        {"repeatCell": {"range": cells(control, (0, 1)), "cell": bold, "fields": bold_fields}},
+        {
+            "repeatCell": {
+                "range": cells(model, (0, 1)),
+                "cell": bold,
+                "fields": bold_fields,
+            }
+        },
+        {
+            "repeatCell": {
+                "range": cells(control, (0, 1)),
+                "cell": bold,
+                "fields": bold_fields,
+            }
+        },
         {
             "updateSheetProperties": {
-                "properties": {"sheetId": model, "gridProperties": {"frozenRowCount": 1}},
+                "properties": {
+                    "sheetId": model,
+                    "gridProperties": {"frozenRowCount": 1},
+                },
                 "fields": "gridProperties.frozenRowCount",
             }
         },
         {
             "repeatCell": {
                 "range": cells(control, (1, 3), (1, 2)),
-                "cell": {"userEnteredFormat": {"backgroundColor": _INPUT_CELL_COLOUR, "textFormat": {"bold": True}}},
+                "cell": {
+                    "userEnteredFormat": {
+                        "backgroundColor": _INPUT_CELL_COLOUR,
+                        "textFormat": {"bold": True},
+                    }
+                },
                 "fields": "userEnteredFormat(backgroundColor,textFormat.bold)",
             }
         },
@@ -427,8 +532,14 @@ def format_requests(tab_ids: dict[str, int], holdings: int) -> list[dict[str, An
         requests.append(
             {
                 "repeatCell": {
-                    "range": cells(model, (1, 1 + holdings), (column, column + 1)),
-                    "cell": {"userEnteredFormat": {"numberFormat": {"type": kind, "pattern": pattern}}},
+                    "range": cells(
+                        model, (1, 1 + holdings), (column, column + 1)
+                    ),
+                    "cell": {
+                        "userEnteredFormat": {
+                            "numberFormat": {"type": kind, "pattern": pattern}
+                        }
+                    },
                     "fields": "userEnteredFormat.numberFormat",
                 }
             }
@@ -436,10 +547,22 @@ def format_requests(tab_ids: dict[str, int], holdings: int) -> list[dict[str, An
     return requests
 
 
-def resize_requests(tab_ids: dict[str, int], model_columns: int = model_exporter.FIXED_MODEL_COLUMNS) -> list[dict[str, Any]]:
+def resize_requests(
+    tab_ids: dict[str, int],
+    model_columns: int = model_exporter.FIXED_MODEL_COLUMNS,
+) -> list[dict[str, Any]]:
     """Fit the column widths of the two managed tabs to what was written. Display only."""
     return [
-        {"autoResizeDimensions": {"dimensions": {"sheetId": tab_ids[tab], "dimension": "COLUMNS", "startIndex": 0, "endIndex": last}}}
+        {
+            "autoResizeDimensions": {
+                "dimensions": {
+                    "sheetId": tab_ids[tab],
+                    "dimension": "COLUMNS",
+                    "startIndex": 0,
+                    "endIndex": last,
+                }
+            }
+        }
         for tab, last in ((MODEL_TAB, model_columns), (CONTROL_TAB, 2))
     ]
 
@@ -453,7 +576,9 @@ def _formatted(client: SheetsClient, build: Any) -> bool:
     return True
 
 
-def _write_blocks(client: SheetsClient, blocks: list[dict[str, Any]], pace_seconds: float) -> int:
+def _write_blocks(
+    client: SheetsClient, blocks: list[dict[str, Any]], pace_seconds: float
+) -> int:
     """Write the blocks in one request or, when paced, the model tab one row at a time. Return the cells written."""
     if pace_seconds <= 0:
         return client.write(blocks)
@@ -463,13 +588,20 @@ def _write_blocks(client: SheetsClient, blocks: list[dict[str, Any]], pace_secon
             cells += client.write([block])
             continue
         for row_number, row in enumerate(block["values"], start=1):
-            cells += client.write([{"range": f"{MODEL_TAB}!A{row_number}", "values": [row]}])
+            cells += client.write(
+                [{"range": f"{MODEL_TAB}!A{row_number}", "values": [row]}]
+            )
             time.sleep(pace_seconds)
     return cells
 
 
 def write_scenario(
-    client: SheetsClient, book_id: str, rate_bps: str, oil_pct: str, *, pace_seconds: float = 0.0
+    client: SheetsClient,
+    book_id: str,
+    rate_bps: str,
+    oil_pct: str,
+    *,
+    pace_seconds: float = 0.0,
 ) -> dict[str, Any]:
     """Write the live-formula model for a book and scenario into the Sheet, then check what the Sheet computed.
 
@@ -488,7 +620,9 @@ def write_scenario(
         ArithmeticError: A shock that is not a number.
         SheetsError: The Sheet could not be read or written.
     """
-    analysis = fsi_engine.analyze_book(book_id, rate_bps=rate_bps, oil_pct=oil_pct)
+    analysis = fsi_engine.analyze_book(
+        book_id, rate_bps=rate_bps, oil_pct=oil_pct
+    )
     described = client.describe()
     missing = [tab for tab in MANAGED_TABS if tab not in described["tabs"]]
     if missing:
@@ -503,29 +637,57 @@ def write_scenario(
             ["Book", book_id],
             ["Book label", analysis["book_label"]],
             # The apostrophe keeps the timestamp as text; Sheets does not display it.
-            ["Filing data as of (UTC)", "'" + str(analysis["governance"]["as_of_utc"])],
-            ["Note", "Change B2 and B3 only. The agent rewrites both of its tabs each time it writes the model."],
+            [
+                "Filing data as of (UTC)",
+                "'" + str(analysis["governance"]["as_of_utc"]),
+            ],
+            [
+                "Note",
+                "Change B2 and B3 only. The agent rewrites both of its tabs each time it writes the model.",
+            ],
         ],
     }
     # The control tab first, then the model, so the formulas never point at an empty scenario.
-    model_blocks = [block for block in payload["data"] if block["range"].partition("!")[0] == MODEL_TAB]
-    data = [*(block for block in payload["data"] if block not in model_blocks), book_block, *model_blocks]
+    model_blocks = [
+        block
+        for block in payload["data"]
+        if block["range"].partition("!")[0] == MODEL_TAB
+    ]
+    data = [
+        *(block for block in payload["data"] if block not in model_blocks),
+        book_block,
+        *model_blocks,
+    ]
 
     tab_ids = described.get("tab_ids") or {}
-    styled = _formatted(client, lambda: format_requests(tab_ids, len(analysis["holdings"])))
+    styled = _formatted(
+        client, lambda: format_requests(tab_ids, len(analysis["holdings"]))
+    )
     cells_written = _write_blocks(client, data, pace_seconds)
-    model_columns = max(len(row) for block in model_blocks for row in block["values"])
-    formatted = _formatted(client, lambda: resize_requests(tab_ids, model_columns)) and styled
+    model_columns = max(
+        len(row) for block in model_blocks for row in block["values"]
+    )
+    formatted = (
+        _formatted(client, lambda: resize_requests(tab_ids, model_columns))
+        and styled
+    )
     model_rows = client.read([MODEL_RANGE])[0]
     formula_cells = sum(
-        1 for block in data for row in block["values"] for value in row if isinstance(value, str) and value.startswith("=")
+        1
+        for block in data
+        for row in block["values"]
+        for value in row
+        if isinstance(value, str) and value.startswith("=")
     )
     return {
         "sheet_url": described["url"],
         "model_tab_url": tab_url(described),
         "sheet_title": described["title"],
         "book_id": book_id,
-        "scenario": {"rate_bps": str(analysis["scenario"]["rate_bps"]), "oil_pct": str(analysis["scenario"]["oil_pct"])},
+        "scenario": {
+            "rate_bps": str(analysis["scenario"]["rate_bps"]),
+            "oil_pct": str(analysis["scenario"]["oil_pct"]),
+        },
         "tabs_written": list(MANAGED_TABS),
         "cells_written": cells_written,
         "holdings": len(analysis["holdings"]),
@@ -536,14 +698,21 @@ def write_scenario(
     }
 
 
-def _scenario_number(rows: list[list[Any]], row_index: int, cell_name: str) -> str:
+def _scenario_number(
+    rows: list[list[Any]], row_index: int, cell_name: str
+) -> str:
     value = _cell(rows[row_index], 1) if row_index < len(rows) else ""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise SheetsError("invalid_sheet_scenario", f"{cell_name} holds {_shown(value)}, which is not a number.")
+        raise SheetsError(
+            "invalid_sheet_scenario",
+            f"{cell_name} holds {_shown(value)}, which is not a number.",
+        )
     return _decimal_text(Decimal(repr(value)))
 
 
-def read_scenario(client: SheetsClient, book_id: str | None = None) -> dict[str, Any]:
+def read_scenario(
+    client: SheetsClient, book_id: str | None = None
+) -> dict[str, Any]:
     """Read the scenario the Sheet holds now and compare the Sheet with the engine for that scenario.
 
     Args:
@@ -558,15 +727,23 @@ def read_scenario(client: SheetsClient, book_id: str | None = None) -> dict[str,
     """
     described = client.describe()
     if any(tab not in described["tabs"] for tab in MANAGED_TABS):
-        raise SheetsError("sheet_has_no_model", "The Sheet does not hold the scenario model yet. Write the model into it first.")
-    control_rows, model_rows = client.read([f"{CONTROL_TAB}!A1:B7", MODEL_RANGE])
+        raise SheetsError(
+            "sheet_has_no_model",
+            "The Sheet does not hold the scenario model yet. Write the model into it first.",
+        )
+    control_rows, model_rows = client.read(
+        [f"{CONTROL_TAB}!A1:B7", MODEL_RANGE]
+    )
     rate_bps = _scenario_number(control_rows, 1, RATE_CELL)
     oil_pct = _scenario_number(control_rows, 2, OIL_CELL)
-    recorded = str(_cell(control_rows[3], 1)).strip() if len(control_rows) > 3 else ""
+    recorded = (
+        str(_cell(control_rows[3], 1)).strip() if len(control_rows) > 3 else ""
+    )
     book = (book_id or "").strip() or recorded
     if not book:
         raise SheetsError(
-            "sheet_has_no_model", f"{BOOK_CELL} does not name a book. Write the model into the Sheet first, or name the book."
+            "sheet_has_no_model",
+            f"{BOOK_CELL} does not name a book. Write the model into the Sheet first, or name the book.",
         )
     analysis = fsi_engine.analyze_book(book, rate_bps=rate_bps, oil_pct=oil_pct)
     return {

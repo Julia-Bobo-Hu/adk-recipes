@@ -20,20 +20,20 @@ preview is a stand-in: it is not an MCP Apps host and not an A2UI client.
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
 import contextlib
-from http import HTTPStatus
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
 import mimetypes
 import os
-from pathlib import Path
 import re
 import signal
 import subprocess
 import sys
 import tempfile
 import threading
+from collections.abc import Callable
+from http import HTTPStatus
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
@@ -104,7 +104,11 @@ _SHEET_SETTINGS: tuple[str, str] = (
 # FSI_SHEET_ROW_PACE_SECONDS overrides it; 0 writes the model in one request.
 SHEET_ROW_PACE_SECONDS = sheets_sync.row_pace_seconds(default=0.15)
 # Sheet errors the person at the workstation can act on; the others are failures of the call to Google.
-_SHEET_ERRORS_TO_ACT_ON = ("sheet_not_configured", "sheet_has_no_model", "invalid_sheet_scenario")
+_SHEET_ERRORS_TO_ACT_ON = (
+    "sheet_not_configured",
+    "sheet_has_no_model",
+    "invalid_sheet_scenario",
+)
 
 
 def _env_flag(name: str, default: bool) -> bool:
@@ -181,7 +185,7 @@ def _run_eval_subprocess(
         for key, val in (gates or {}).items():
             cmd.append(f"--gate={key}={val}")
 
-        proc = subprocess.Popen(
+        proc = subprocess.Popen(  # noqa: S603 - invokes trusted local eval_runner.py via sys.executable
             cmd,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.PIPE,
@@ -214,7 +218,10 @@ def _run_eval_subprocess(
                             obj = json.loads(line)
                         except json.JSONDecodeError:
                             obj = None
-                        if isinstance(obj, dict) and obj.get("event") == "eval_progress":
+                        if (
+                            isinstance(obj, dict)
+                            and obj.get("event") == "eval_progress"
+                        ):
                             parsed_progress = True
                             if on_progress is not None:
                                 on_progress(
@@ -243,12 +250,16 @@ def _run_eval_subprocess(
                     proc.stderr.close()
 
         if timed_out.is_set():
-            raise TimeoutError(f"Evaluation subprocess timed out after {timeout_s:g}s.")
+            raise TimeoutError(
+                f"Evaluation subprocess timed out after {timeout_s:g}s."
+            )
         if rc in (0, 1, 2) and out_file.is_file():
             try:
                 report = json.loads(out_file.read_text(encoding="utf-8"))
             except json.JSONDecodeError as exc:
-                raise RuntimeError(f"Evaluation subprocess wrote invalid JSON report: {exc}") from exc
+                raise RuntimeError(
+                    f"Evaluation subprocess wrote invalid JSON report: {exc}"
+                ) from exc
             if isinstance(report, dict) and "verdict" in report:
                 return report
         tail_msg = " | ".join(stderr_tail[-3:])
@@ -260,7 +271,8 @@ def _run_eval_subprocess(
 
 # Overridable executor hook for in-process unit tests.
 _EVAL_EXECUTOR: Callable[
-    [str, dict[str, Any] | None, Callable[[int, int, str], None] | None], dict[str, Any]
+    [str, dict[str, Any] | None, Callable[[int, int, str], None] | None],
+    dict[str, Any],
 ] = _run_eval_subprocess
 
 
@@ -274,7 +286,9 @@ def latest_eval() -> dict[str, Any]:
             return _LATEST_EVAL
         if _env_flag("FSI_PRELOAD_LATEST_LIVE", False):
             dataset = fsi_engine.load_sample_book()
-            saved_live = eval_runner.load_latest(eval_runner.MODE_LIVE, dataset=dataset)
+            saved_live = eval_runner.load_latest(
+                eval_runner.MODE_LIVE, dataset=dataset
+            )
             if saved_live is not None:
                 _LATEST_EVAL = saved_live
                 return _LATEST_EVAL
@@ -314,7 +328,9 @@ def latest_eval() -> dict[str, Any]:
                 evt.set()
 
 
-def _analysis_for(body: dict[str, Any], dataset: dict[str, Any]) -> dict[str, Any]:
+def _analysis_for(
+    body: dict[str, Any], dataset: dict[str, Any]
+) -> dict[str, Any]:
     return fsi_engine.analyze_book(
         str(body.get("book_id", "next27_flagship")),
         rate_bps=str(body.get("rate_bps", "25")),
@@ -329,7 +345,9 @@ def build_bootstrap_payload() -> dict[str, Any]:
     dataset = fsi_engine.load_sample_book()
     initial_book = "next27_flagship"
     initial_scenario = "fed_up_50_oil_spike"
-    analysis = fsi_engine.analyze_book(initial_book, scenario_id=initial_scenario, dataset=dataset)
+    analysis = fsi_engine.analyze_book(
+        initial_book, scenario_id=initial_scenario, dataset=dataset
+    )
 
     return {
         "metadata": dataset["metadata"],
@@ -340,9 +358,13 @@ def build_bootstrap_payload() -> dict[str, Any]:
         "scenarios": dataset["scenarios"],
         "analysis": analysis,
         "formula_grid": model_exporter.build_formula_grid(analysis),
-        "watcher": filing_compare.evaluate_book_deltas(initial_book, dataset=dataset),
+        "watcher": filing_compare.evaluate_book_deltas(
+            initial_book, dataset=dataset
+        ),
         "eval_report": latest_eval(),
-        "last_live_report": eval_runner.load_latest(eval_runner.MODE_LIVE, dataset=dataset),
+        "last_live_report": eval_runner.load_latest(
+            eval_runner.MODE_LIVE, dataset=dataset
+        ),
         "signoff_policy": signoff_policy(),
         "ledger": record_decision.read_ledger_entries(),
     }
@@ -355,7 +377,9 @@ def handle_analyze_request(body: dict[str, Any]) -> dict[str, Any]:
     return {
         "analysis": analysis,
         "formula_grid": model_exporter.build_formula_grid(analysis),
-        "watcher": filing_compare.evaluate_book_deltas(str(body.get("book_id", "next27_flagship")), dataset=dataset),
+        "watcher": filing_compare.evaluate_book_deltas(
+            str(body.get("book_id", "next27_flagship")), dataset=dataset
+        ),
     }
 
 
@@ -367,18 +391,29 @@ def _sheet_client() -> sheets_sync.SheetsClient:
 def handle_sheet_status() -> dict[str, Any]:
     """Whether this workstation has a Google Sheet, whether it can be reached, and where it is."""
     if not _SHEET_SETTINGS[0]:
-        return {"configured": False, "reachable": False, "message": "No Google Sheet is configured."}
+        return {
+            "configured": False,
+            "reachable": False,
+            "message": "No Google Sheet is configured.",
+        }
     try:
         described = _sheet_client().describe()
     except sheets_sync.SheetsError as exc:
-        return {"configured": True, "reachable": False, "error_code": exc.code, "message": str(exc)}
+        return {
+            "configured": True,
+            "reachable": False,
+            "error_code": exc.code,
+            "message": str(exc),
+        }
     return {
         "configured": True,
         "reachable": True,
         "title": described["title"],
         "sheet_url": described["url"],
         "model_tab_url": sheets_sync.tab_url(described),
-        "has_model": all(tab in described["tabs"] for tab in sheets_sync.MANAGED_TABS),
+        "has_model": all(
+            tab in described["tabs"] for tab in sheets_sync.MANAGED_TABS
+        ),
     }
 
 
@@ -404,7 +439,9 @@ def handle_sheet_read() -> dict[str, Any]:
     scenario values, and is compared with the engine (``sheet.reconciliation``).
     """
     read = sheets_sync.read_scenario(_sheet_client())
-    computed = handle_analyze_request({"book_id": read["book_id"], **read["scenario"]})
+    computed = handle_analyze_request(
+        {"book_id": read["book_id"], **read["scenario"]}
+    )
     return {"sheet": read, **computed}
 
 
@@ -419,11 +456,20 @@ def handle_sheet_reported(body: dict[str, Any]) -> dict[str, Any]:
     client = _sheet_client()
     if body.get("prepare"):
         described = sheets_reported.ensure_tabs(client)
-        return {"sheet_url": described["url"], **sheets_reported.tab_links(described)}
+        return {
+            "sheet_url": described["url"],
+            **sheets_reported.tab_links(described),
+        }
     raw = body.get("tickers")
-    tickers = re.split(r"[\s,;]+", raw) if isinstance(raw, str) else [str(ticker) for ticker in (raw or [])]
+    tickers = (
+        re.split(r"[\s,;]+", raw)
+        if isinstance(raw, str)
+        else [str(ticker) for ticker in (raw or [])]
+    )
     views, not_available = tools.workbook_views(tickers)
-    written = sheets_reported.write_reported(client, views, pace_seconds=SHEET_ROW_PACE_SECONDS)
+    written = sheets_reported.write_reported(
+        client, views, pace_seconds=SHEET_ROW_PACE_SECONDS
+    )
     return {**written, "not_available": not_available}
 
 
@@ -465,7 +511,9 @@ def _launch_eval_job(
 
     def _worker() -> None:
         global _LATEST_EVAL
-        llm_retry.log_event("eval_job", action="start", job_id=job_id, mode=mode)
+        llm_retry.log_event(
+            "eval_job", action="start", job_id=job_id, mode=mode
+        )
         try:
             report = _EVAL_EXECUTOR(mode, gates, _on_progress)
             eval_runner.save_report(report)
@@ -488,7 +536,7 @@ def _launch_eval_job(
                 run_id=report.get("run_id", ""),
                 verdict=report.get("verdict", ""),
             )
-        except BaseException as exc:  # noqa: BLE001 - capture CancelledError/Exception cleanly for status polling
+        except BaseException as exc:
             outcome["exception"] = exc
             with _EVAL_LOCK:
                 _EVAL_JOB.update(
@@ -579,16 +627,27 @@ def handle_mcp_app_resource() -> dict[str, Any]:
 def handle_mcp_app_call(body: dict[str, Any]) -> dict[str, Any]:
     """Run one of the view's tools (show, recompute, brief) and return its result in MCP wire shape."""
     name = str(body.get("name", ""))
-    known = (ripple_view.SHOW_TOOL, ripple_view.RECOMPUTE_TOOL, ripple_view.BRIEF_TOOL)
+    known = (
+        ripple_view.SHOW_TOOL,
+        ripple_view.RECOMPUTE_TOOL,
+        ripple_view.BRIEF_TOOL,
+    )
     if name not in known:
         return {
-            "content": [{"type": "text", "text": f"Unknown tool '{name}'. This server has: {', '.join(known)}."}],
+            "content": [
+                {
+                    "type": "text",
+                    "text": f"Unknown tool '{name}'. This server has: {', '.join(known)}.",
+                }
+            ],
             "isError": True,
         }
-    arguments = body.get("arguments") if isinstance(body.get("arguments"), dict) else {}
+    raw_args = body.get("arguments")
+    arguments: dict[str, Any] = raw_args if isinstance(raw_args, dict) else {}
     if name == ripple_view.BRIEF_TOOL:
         return ripple_view.brief_tool_result(
-            arguments.get("book_id", ripple_view.DEFAULT_BOOK_ID), arguments.get("tickers_csv", "")
+            arguments.get("book_id", ripple_view.DEFAULT_BOOK_ID),
+            arguments.get("tickers_csv", ""),
         )
     return ripple_view.call_tool_result(
         arguments.get("book_id", ""),
@@ -624,10 +683,12 @@ class WorkstationRequestHandler(SimpleHTTPRequestHandler):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         super().__init__(*args, directory=str(UI_DIR), **kwargs)
 
-    def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
+    def log_message(self, format: str, *args: Any) -> None:
         return
 
-    def _send_json(self, payload: dict[str, Any], status: int = HTTPStatus.OK) -> None:
+    def _send_json(
+        self, payload: dict[str, Any], status: int = HTTPStatus.OK
+    ) -> None:
         raw = json.dumps(payload).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -641,18 +702,20 @@ class WorkstationRequestHandler(SimpleHTTPRequestHandler):
         if length <= 0:
             return {}
         if length > MAX_REQUEST_BODY_BYTES:
-            raise RequestTooLargeError(f"Request body exceeds limit of {MAX_REQUEST_BODY_BYTES} bytes.")
+            raise RequestTooLargeError(
+                f"Request body exceeds limit of {MAX_REQUEST_BODY_BYTES} bytes."
+            )
         body = json.loads(self.rfile.read(length).decode("utf-8"))
         if not isinstance(body, dict):
             raise ValueError("Request body must be a JSON object.")
         return body
 
-    def do_GET(self) -> None:  # noqa: N802
+    def do_GET(self) -> None:
         try:
             self._serve_get()
         except (BrokenPipeError, ConnectionResetError):
             return
-        except Exception as exc:  # noqa: BLE001 - report unexpected failures to the UI instead of dropping the socket
+        except Exception as exc:
             self._send_json(
                 {"error": f"Server error: {type(exc).__name__}: {exc}"},
                 status=HTTPStatus.INTERNAL_SERVER_ERROR,
@@ -699,7 +762,10 @@ class WorkstationRequestHandler(SimpleHTTPRequestHandler):
                     scenario_id=scenario_id or None,
                 )
             except (ValueError, ArithmeticError) as exc:
-                self._send_json({"error": f"Cannot export workbook: {exc}"}, status=HTTPStatus.BAD_REQUEST)
+                self._send_json(
+                    {"error": f"Cannot export workbook: {exc}"},
+                    status=HTTPStatus.BAD_REQUEST,
+                )
                 return
             fname = "".join(
                 ch if ch.isalnum() or ch in "._+-" else "_"
@@ -710,7 +776,9 @@ class WorkstationRequestHandler(SimpleHTTPRequestHandler):
                 "Content-Type",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             )
-            self.send_header("Content-Disposition", f'attachment; filename="{fname}"')
+            self.send_header(
+                "Content-Disposition", f'attachment; filename="{fname}"'
+            )
             self.send_header("Content-Length", str(len(xlsx_bytes)))
             self.end_headers()
             self.wfile.write(xlsx_bytes)
@@ -720,20 +788,26 @@ class WorkstationRequestHandler(SimpleHTTPRequestHandler):
             target = UI_DIR / "index.html"
         else:
             target = (UI_DIR / parsed.path.lstrip("/")).resolve()
-            if not target.is_relative_to(UI_DIR.resolve()) or not target.is_file():
+            if (
+                not target.is_relative_to(UI_DIR.resolve())
+                or not target.is_file()
+            ):
                 self.send_error(HTTPStatus.NOT_FOUND, "File not found")
                 return
 
         ctype, _ = mimetypes.guess_type(str(target))
         raw = target.read_bytes()
         self.send_response(HTTPStatus.OK)
-        self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8")
+        self.send_header(
+            "Content-Type",
+            f"{ctype or 'application/octet-stream'}; charset=utf-8",
+        )
         self.send_header("Content-Length", str(len(raw)))
         self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(raw)
 
-    def do_POST(self) -> None:  # noqa: N802
+    def do_POST(self) -> None:
         parsed = urlparse(self.path)
         try:
             body = self._read_json_body()
@@ -742,7 +816,9 @@ class WorkstationRequestHandler(SimpleHTTPRequestHandler):
             elif parsed.path == "/api/eval":
                 self._send_json(handle_eval_request(body))
             elif parsed.path == "/api/eval/start":
-                self._send_json(handle_eval_start(body), status=HTTPStatus.ACCEPTED)
+                self._send_json(
+                    handle_eval_start(body), status=HTTPStatus.ACCEPTED
+                )
             elif parsed.path == "/api/signoff":
                 self._send_json(handle_signoff_request(body))
             elif parsed.path == "/api/mcp_app/call":
@@ -756,10 +832,15 @@ class WorkstationRequestHandler(SimpleHTTPRequestHandler):
             elif parsed.path == "/api/sheet/reported":
                 self._send_json(handle_sheet_reported(body))
             else:
-                self._send_json({"error": f"Unknown endpoint {parsed.path}"}, status=HTTPStatus.NOT_FOUND)
+                self._send_json(
+                    {"error": f"Unknown endpoint {parsed.path}"},
+                    status=HTTPStatus.NOT_FOUND,
+                )
         except RequestTooLargeError as exc:
             self.close_connection = True
-            self._send_json({"error": str(exc)}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+            self._send_json(
+                {"error": str(exc)}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE
+            )
         except EvalConflictError as exc:
             self._send_json(
                 {
@@ -771,16 +852,29 @@ class WorkstationRequestHandler(SimpleHTTPRequestHandler):
                 status=HTTPStatus.CONFLICT,
             )
         except sheets_sync.SheetsError as exc:
-            status = HTTPStatus.BAD_REQUEST if exc.code in _SHEET_ERRORS_TO_ACT_ON else HTTPStatus.BAD_GATEWAY
-            self._send_json({"error": str(exc), "error_code": exc.code}, status=status)
+            status = (
+                HTTPStatus.BAD_REQUEST
+                if exc.code in _SHEET_ERRORS_TO_ACT_ON
+                else HTTPStatus.BAD_GATEWAY
+            )
+            self._send_json(
+                {"error": str(exc), "error_code": exc.code}, status=status
+            )
         except tools.ReportedRequestError as exc:
             self._send_json(
-                {"error": str(exc), "error_code": exc.code, "not_available": exc.not_available},
+                {
+                    "error": str(exc),
+                    "error_code": exc.code,
+                    "not_available": exc.not_available,
+                },
                 status=HTTPStatus.BAD_REQUEST,
             )
         except (ValueError, ArithmeticError, KeyError) as exc:
-            self._send_json({"error": f"{type(exc).__name__}: {exc}"}, status=HTTPStatus.BAD_REQUEST)
-        except Exception as exc:  # noqa: BLE001 - report unexpected failures to the UI instead of dropping the socket
+            self._send_json(
+                {"error": f"{type(exc).__name__}: {exc}"},
+                status=HTTPStatus.BAD_REQUEST,
+            )
+        except Exception as exc:
             self._send_json(
                 {"error": f"Server error: {type(exc).__name__}: {exc}"},
                 status=HTTPStatus.INTERNAL_SERVER_ERROR,
@@ -792,12 +886,15 @@ def run_server(host: str = "127.0.0.1", port: int = 8080) -> None:
     server = ThreadingHTTPServer((host, port), WorkstationRequestHandler)
     prev_sigterm = None
     if threading.current_thread() is threading.main_thread():
+
         def _handle_sigterm(signum: int, frame: Any) -> None:
             _terminate_active_eval_procs()
             threading.Thread(target=server.shutdown, daemon=True).start()
 
         prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
-    print(f"FSI Capital Markets Analyst workstation listening on http://{host}:{port}")
+    print(
+        f"FSI Capital Markets Analyst workstation listening on http://{host}:{port}"
+    )
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -811,7 +908,9 @@ def run_server(host: str = "127.0.0.1", port: int = 8080) -> None:
 
 def main() -> None:
     """CLI entry point."""
-    parser = argparse.ArgumentParser(description="Run Capital Markets Analyst 4-tab web workstation")
+    parser = argparse.ArgumentParser(
+        description="Run Capital Markets Analyst 4-tab web workstation"
+    )
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()

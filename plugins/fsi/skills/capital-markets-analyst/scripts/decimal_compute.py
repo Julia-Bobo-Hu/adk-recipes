@@ -63,7 +63,9 @@ _MAX_FY = 2100
 class _ComputeError(Exception):
     """Structured domain failure mapped to ``{"status": "error", ...}``."""
 
-    def __init__(self, error_code: str, message: str, expression_name: str = "") -> None:
+    def __init__(
+        self, error_code: str, message: str, expression_name: str = ""
+    ) -> None:
         super().__init__(message)
         self.error_code = error_code
         self.message = message
@@ -90,10 +92,16 @@ def _normalize_zero(value: Decimal) -> Decimal:
     return Decimal("0") if value == 0 else value
 
 
-def _parse_decimal_strict(raw: Any, *, label: str, error_code: str, expression_name: str = "") -> Decimal:
+def _parse_decimal_strict(
+    raw: Any, *, label: str, error_code: str, expression_name: str = ""
+) -> Decimal:
     """Parse a finite ``Decimal`` from a string or non-bool numeric value within length bounds."""
     if isinstance(raw, bool) or raw is None:
-        raise _ComputeError(error_code, f"{label} must be a finite decimal number.", expression_name)
+        raise _ComputeError(
+            error_code,
+            f"{label} must be a finite decimal number.",
+            expression_name,
+        )
     if isinstance(raw, Decimal):
         text = str(raw)
         val = raw
@@ -108,7 +116,9 @@ def _parse_decimal_strict(raw: Any, *, label: str, error_code: str, expression_n
         val = Decimal(text)
     elif isinstance(raw, float):
         if not math.isfinite(raw):
-            raise _ComputeError(error_code, f"{label} must be finite.", expression_name)
+            raise _ComputeError(
+                error_code, f"{label} must be finite.", expression_name
+            )
         text = str(raw)
         if len(text) > MAX_DECIMAL_STR_LEN:
             raise _ComputeError(
@@ -128,12 +138,24 @@ def _parse_decimal_strict(raw: Any, *, label: str, error_code: str, expression_n
         try:
             val = Decimal(text)
         except decimal.InvalidOperation as exc:
-            raise _ComputeError(error_code, f"{label} is not a valid decimal number: {raw!r}.", expression_name) from exc
+            raise _ComputeError(
+                error_code,
+                f"{label} is not a valid decimal number: {raw!r}.",
+                expression_name,
+            ) from exc
     else:
-        raise _ComputeError(error_code, f"{label} must be a decimal string or number.", expression_name)
+        raise _ComputeError(
+            error_code,
+            f"{label} must be a decimal string or number.",
+            expression_name,
+        )
 
     if not val.is_finite():
-        raise _ComputeError(error_code, f"{label} must be finite (NaN/Infinity not allowed).", expression_name)
+        raise _ComputeError(
+            error_code,
+            f"{label} must be finite (NaN/Infinity not allowed).",
+            expression_name,
+        )
     return _normalize_zero(val)
 
 
@@ -161,7 +183,9 @@ def _format_exact(value: Decimal, *, expression_name: str = "") -> str:
     """Format a finite ``Decimal`` as fixed-point with trailing fractional zeros stripped."""
     val = _normalize_zero(value)
     if not val.is_finite():
-        raise _ComputeError("invalid_expression", "Result is not finite.", expression_name)
+        raise _ComputeError(
+            "invalid_expression", "Result is not finite.", expression_name
+        )
     if _fixed_point_char_length(val) > MAX_OUTPUT_CHARS:
         raise _ComputeError(
             "invalid_expression",
@@ -185,7 +209,9 @@ def _format_exact(value: Decimal, *, expression_name: str = "") -> str:
     return text
 
 
-def _format_rounded(value: Decimal, round_digits: int | None, *, expression_name: str = "") -> tuple[str, str]:
+def _format_rounded(
+    value: Decimal, round_digits: int | None, *, expression_name: str = ""
+) -> tuple[str, str]:
     """Return ``(display_value, exact_value)`` enforcing ``MAX_OUTPUT_CHARS`` before formatting."""
     exact_str = _format_exact(value, expression_name=expression_name)
     if round_digits is None:
@@ -194,9 +220,13 @@ def _format_rounded(value: Decimal, round_digits: int | None, *, expression_name
     try:
         rounded = value.quantize(quant, rounding=decimal.ROUND_HALF_UP)
     except (decimal.InvalidOperation, decimal.Overflow) as exc:
-        raise _ComputeError("invalid_expression", f"Rounding failed: {exc}", expression_name) from exc
+        raise _ComputeError(
+            "invalid_expression", f"Rounding failed: {exc}", expression_name
+        ) from exc
     if rounded == 0:
-        rounded = Decimal("0").quantize(quant) if round_digits > 0 else Decimal("0")
+        rounded = (
+            Decimal("0").quantize(quant) if round_digits > 0 else Decimal("0")
+        )
     if _fixed_point_char_length(rounded) > MAX_OUTPUT_CHARS:
         raise _ComputeError(
             "invalid_expression",
@@ -217,8 +247,14 @@ def _format_rounded(value: Decimal, round_digits: int | None, *, expression_name
     return text, exact_str
 
 
-def _validate_identifier(name: Any, *, label: str, error_code: str, expression_name: str = "") -> str:
-    if not isinstance(name, str) or not name.isidentifier() or keyword.iskeyword(name):
+def _validate_identifier(
+    name: Any, *, label: str, error_code: str, expression_name: str = ""
+) -> str:
+    if (
+        not isinstance(name, str)
+        or not name.isidentifier()
+        or keyword.iskeyword(name)
+    ):
         raise _ComputeError(
             error_code,
             f"{label} {name!r} must be a valid non-keyword Python identifier.",
@@ -303,11 +339,17 @@ def _index_event_responses(
                     computed = fy_entry.get("computed")
                     if isinstance(computed, Mapping):
                         for field_key, raw_val in computed.items():
-                            if raw_val is None or not isinstance(field_key, str):
+                            if raw_val is None or not isinstance(
+                                field_key, str
+                            ):
                                 continue
                             try:
-                                fields_for_fy[field_key.strip().lower()] = _parse_decimal_strict(
-                                    raw_val, label=field_key, error_code="invalid_input"
+                                fields_for_fy[field_key.strip().lower()] = (
+                                    _parse_decimal_strict(
+                                        raw_val,
+                                        label=field_key,
+                                        error_code="invalid_input",
+                                    )
                                 )
                             except _ComputeError:
                                 continue
@@ -316,12 +358,20 @@ def _index_event_responses(
                         for field_key, raw_item in reported.items():
                             if not isinstance(field_key, str):
                                 continue
-                            raw_val = raw_item.get("value") if isinstance(raw_item, Mapping) else raw_item
+                            raw_val = (
+                                raw_item.get("value")
+                                if isinstance(raw_item, Mapping)
+                                else raw_item
+                            )
                             if raw_val is None:
                                 continue
                             try:
-                                fields_for_fy[field_key.strip().lower()] = _parse_decimal_strict(
-                                    raw_val, label=field_key, error_code="invalid_input"
+                                fields_for_fy[field_key.strip().lower()] = (
+                                    _parse_decimal_strict(
+                                        raw_val,
+                                        label=field_key,
+                                        error_code="invalid_input",
+                                    )
                                 )
                             except _ComputeError:
                                 continue
@@ -333,7 +383,11 @@ def _index_event_responses(
         elif tool_name == "lookup_statutory_filing_facts":
             single_ticker = resp.get("ticker")
             single_xbrl = resp.get("xbrl")
-            if isinstance(single_ticker, str) and single_ticker.strip() and isinstance(single_xbrl, Mapping):
+            if (
+                isinstance(single_ticker, str)
+                and single_ticker.strip()
+                and isinstance(single_xbrl, Mapping)
+            ):
                 ticker = single_ticker.strip().upper()
                 tmap = facts_map.setdefault(ticker, {})
                 for metric, raw_val in single_xbrl.items():
@@ -352,15 +406,23 @@ def _index_event_responses(
                         continue
                     cticker = comp.get("ticker")
                     cxbrl = comp.get("xbrl")
-                    if isinstance(cticker, str) and cticker.strip() and isinstance(cxbrl, Mapping):
+                    if (
+                        isinstance(cticker, str)
+                        and cticker.strip()
+                        and isinstance(cxbrl, Mapping)
+                    ):
                         ticker = cticker.strip().upper()
                         tmap = facts_map.setdefault(ticker, {})
                         for metric, raw_val in cxbrl.items():
                             if raw_val is None or not isinstance(metric, str):
                                 continue
                             try:
-                                tmap[metric.strip().lower()] = _parse_decimal_strict(
-                                    raw_val, label=metric, error_code="invalid_input"
+                                tmap[metric.strip().lower()] = (
+                                    _parse_decimal_strict(
+                                        raw_val,
+                                        label=metric,
+                                        error_code="invalid_input",
+                                    )
                                 )
                             except _ComputeError:
                                 continue
@@ -369,9 +431,15 @@ def _index_event_responses(
             results = resp.get("results")
             if isinstance(results, Mapping):
                 for expr_name, entry in results.items():
-                    if not isinstance(expr_name, str) or not isinstance(entry, Mapping):
+                    if not isinstance(expr_name, str) or not isinstance(
+                        entry, Mapping
+                    ):
                         continue
-                    raw_val = entry.get("exact") if entry.get("exact") is not None else entry.get("value")
+                    raw_val = (
+                        entry.get("exact")
+                        if entry.get("exact") is not None
+                        else entry.get("value")
+                    )
                     if raw_val is None:
                         continue
                     try:
@@ -382,7 +450,9 @@ def _index_event_responses(
                         continue
 
 
-def extract_turn_index(events: Sequence[Any], invocation_id: str) -> dict[str, Any]:
+def extract_turn_index(
+    events: Sequence[Any], invocation_id: str
+) -> dict[str, Any]:
     """Build a read-only lookup index from ADK ``session.events`` for semantic selectors.
 
     Prior ``status == 'ok'`` session events are scanned chronologically first and then
@@ -401,14 +471,31 @@ def extract_turn_index(events: Sequence[Any], invocation_id: str) -> dict[str, A
         responses = _iter_function_responses(event)
         if not responses:
             continue
-        if invocation_id and getattr(event, "invocation_id", None) == invocation_id:
+        if (
+            invocation_id
+            and getattr(event, "invocation_id", None) == invocation_id
+        ):
             current_responses.extend(responses)
         else:
             prior_responses.extend(responses)
 
     # Prior events chronologically first, then current invocation on top so current invocation wins.
-    _index_event_responses(prior_responses, reported_map, latest_fy_map, facts_map, prev_map, last_tickers_box)
-    _index_event_responses(current_responses, reported_map, latest_fy_map, facts_map, prev_map, last_tickers_box)
+    _index_event_responses(
+        prior_responses,
+        reported_map,
+        latest_fy_map,
+        facts_map,
+        prev_map,
+        last_tickers_box,
+    )
+    _index_event_responses(
+        current_responses,
+        reported_map,
+        latest_fy_map,
+        facts_map,
+        prev_map,
+        last_tickers_box,
+    )
 
     return {
         "reported": reported_map,
@@ -443,7 +530,9 @@ def _validate_ast(tree: ast.AST, *, expression_name: str) -> None:
             walk(node.body, depth + 1)
             return
         if isinstance(node, ast.Constant):
-            if node.value is None or isinstance(node.value, (bool, int, float, str)):
+            if node.value is None or isinstance(
+                node.value, (bool, int, float, str)
+            ):
                 return
             raise _ComputeError(
                 "invalid_expression",
@@ -452,7 +541,11 @@ def _validate_ast(tree: ast.AST, *, expression_name: str) -> None:
             )
         if isinstance(node, ast.Name):
             if not isinstance(node.ctx, ast.Load):
-                raise _ComputeError("invalid_expression", "Only read-only names are allowed.", expression_name)
+                raise _ComputeError(
+                    "invalid_expression",
+                    "Only read-only names are allowed.",
+                    expression_name,
+                )
             return
         if isinstance(node, ast.UnaryOp):
             if not isinstance(node.op, (ast.UAdd, ast.USub)):
@@ -464,7 +557,9 @@ def _validate_ast(tree: ast.AST, *, expression_name: str) -> None:
             walk(node.operand, depth + 1)
             return
         if isinstance(node, ast.BinOp):
-            if not isinstance(node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow)):
+            if not isinstance(
+                node.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow)
+            ):
                 raise _ComputeError(
                     "invalid_expression",
                     f"Unsupported binary operator {type(node.op).__name__}.",
@@ -484,8 +579,15 @@ def _validate_ast(tree: ast.AST, *, expression_name: str) -> None:
                 walk(elt, depth + 1)
             return
         if isinstance(node, ast.Call):
-            if not isinstance(node.func, ast.Name) or node.func.id not in ALLOWLISTED_FUNCTIONS:
-                func_name = node.func.id if isinstance(node.func, ast.Name) else type(node.func).__name__
+            if (
+                not isinstance(node.func, ast.Name)
+                or node.func.id not in ALLOWLISTED_FUNCTIONS
+            ):
+                func_name = (
+                    node.func.id
+                    if isinstance(node.func, ast.Name)
+                    else type(node.func).__name__
+                )
                 raise _ComputeError(
                     "invalid_expression",
                     f"Function {func_name!r} is not allowlisted.",
@@ -517,18 +619,30 @@ def _validate_ast(tree: ast.AST, *, expression_name: str) -> None:
     walk(tree, 1)
 
 
-def _require_decimal(value: Any, *, label: str, expression_name: str) -> Decimal:
+def _require_decimal(
+    value: Any, *, label: str, expression_name: str
+) -> Decimal:
     if isinstance(value, bool) or not isinstance(value, Decimal):
-        raise _ComputeError("invalid_expression", f"{label} must be a numeric Decimal value.", expression_name)
+        raise _ComputeError(
+            "invalid_expression",
+            f"{label} must be a numeric Decimal value.",
+            expression_name,
+        )
     if not value.is_finite():
-        raise _ComputeError("invalid_expression", f"{label} must be finite.", expression_name)
+        raise _ComputeError(
+            "invalid_expression", f"{label} must be finite.", expression_name
+        )
     return value
 
 
-def _parse_fy_arg(raw_fy: Any, *, expression_name: str) -> tuple[int | None, str]:
+def _parse_fy_arg(
+    raw_fy: Any, *, expression_name: str
+) -> tuple[int | None, str]:
     """Validate ``fy`` argument; returns ``(int_year_or_None_for_latest, label)``."""
     if isinstance(raw_fy, bool):
-        raise _ComputeError("invalid_expression", "fy cannot be a boolean.", expression_name)
+        raise _ComputeError(
+            "invalid_expression", "fy cannot be a boolean.", expression_name
+        )
     if isinstance(raw_fy, str):
         cleaned = raw_fy.strip()
         if cleaned.lower() == "latest":
@@ -545,10 +659,18 @@ def _parse_fy_arg(raw_fy: Any, *, expression_name: str) -> tuple[int | None, str
         year = raw_fy
     elif isinstance(raw_fy, Decimal):
         if raw_fy != raw_fy.to_integral_value():
-            raise _ComputeError("invalid_expression", f"fy must be an integer year, got {raw_fy}.", expression_name)
+            raise _ComputeError(
+                "invalid_expression",
+                f"fy must be an integer year, got {raw_fy}.",
+                expression_name,
+            )
         year = int(raw_fy)
     else:
-        raise _ComputeError("invalid_expression", f"Invalid fy type {type(raw_fy).__name__}.", expression_name)
+        raise _ComputeError(
+            "invalid_expression",
+            f"Invalid fy type {type(raw_fy).__name__}.",
+            expression_name,
+        )
     if not (_MIN_FY <= year <= _MAX_FY):
         raise _ComputeError(
             "invalid_expression",
@@ -558,7 +680,9 @@ def _parse_fy_arg(raw_fy: Any, *, expression_name: str) -> tuple[int | None, str
     return year, str(year)
 
 
-def _extract_decimal_sequence(arg: Any, *, label: str, expression_name: str) -> tuple[Decimal, ...]:
+def _extract_decimal_sequence(
+    arg: Any, *, label: str, expression_name: str
+) -> tuple[Decimal, ...]:
     if isinstance(arg, KeyedSeries):
         return arg.values
     if isinstance(arg, (list, tuple)):
@@ -568,17 +692,38 @@ def _extract_decimal_sequence(arg: Any, *, label: str, expression_name: str) -> 
                 f"{label} exceeds maximum of {MAX_COLLECTION_LEN} items.",
                 expression_name,
             )
-        return tuple(_require_decimal(item, label=label, expression_name=expression_name) for item in arg)
-    raise _ComputeError("invalid_expression", f"{label} must be a sequence of numbers.", expression_name)
+        return tuple(
+            _require_decimal(item, label=label, expression_name=expression_name)
+            for item in arg
+        )
+    raise _ComputeError(
+        "invalid_expression",
+        f"{label} must be a sequence of numbers.",
+        expression_name,
+    )
 
 
-def _extract_variadic_or_sequence(args: list[Any], *, func_name: str, expression_name: str) -> tuple[Decimal, ...]:
+def _extract_variadic_or_sequence(
+    args: list[Any], *, func_name: str, expression_name: str
+) -> tuple[Decimal, ...]:
     if not args:
-        raise _ComputeError("invalid_expression", f"{func_name}() requires at least one argument.", expression_name)
+        raise _ComputeError(
+            "invalid_expression",
+            f"{func_name}() requires at least one argument.",
+            expression_name,
+        )
     if len(args) == 1 and isinstance(args[0], (list, tuple, KeyedSeries)):
-        vals = _extract_decimal_sequence(args[0], label=f"{func_name}() input", expression_name=expression_name)
+        vals = _extract_decimal_sequence(
+            args[0],
+            label=f"{func_name}() input",
+            expression_name=expression_name,
+        )
         if not vals:
-            raise _ComputeError("invalid_expression", f"{func_name}() cannot operate on an empty sequence.", expression_name)
+            raise _ComputeError(
+                "invalid_expression",
+                f"{func_name}() cannot operate on an empty sequence.",
+                expression_name,
+            )
         return vals
     if len(args) > MAX_COLLECTION_LEN:
         raise _ComputeError(
@@ -586,7 +731,14 @@ def _extract_variadic_or_sequence(args: list[Any], *, func_name: str, expression
             f"{func_name}() exceeds maximum of {MAX_COLLECTION_LEN} arguments.",
             expression_name,
         )
-    return tuple(_require_decimal(arg, label=f"{func_name}() argument", expression_name=expression_name) for arg in args)
+    return tuple(
+        _require_decimal(
+            arg,
+            label=f"{func_name}() argument",
+            expression_name=expression_name,
+        )
+        for arg in args
+    )
 
 
 def _bind_selector_args(
@@ -668,23 +820,41 @@ def _evaluate_batch_inner(
     values: Sequence[Mapping[str, Any]],
     turn_index: Mapping[str, Any] | None,
 ) -> dict[str, Any]:
-    if not isinstance(expressions, Sequence) or isinstance(expressions, (str, bytes)) or not expressions:
-        raise _ComputeError("invalid_input", "expressions must be a non-empty list.")
+    if (
+        not isinstance(expressions, Sequence)
+        or isinstance(expressions, (str, bytes))
+        or not expressions
+    ):
+        raise _ComputeError(
+            "invalid_input", "expressions must be a non-empty list."
+        )
     if len(expressions) > MAX_EXPRESSIONS:
-        raise _ComputeError("invalid_input", f"At most {MAX_EXPRESSIONS} expressions are allowed per call.")
+        raise _ComputeError(
+            "invalid_input",
+            f"At most {MAX_EXPRESSIONS} expressions are allowed per call.",
+        )
     if not isinstance(values, Sequence) or isinstance(values, (str, bytes)):
         raise _ComputeError("invalid_input", "values must be a list.")
     if len(values) > MAX_VALUES:
-        raise _ComputeError("invalid_input", f"At most {MAX_VALUES} named values are allowed per call.")
+        raise _ComputeError(
+            "invalid_input",
+            f"At most {MAX_VALUES} named values are allowed per call.",
+        )
 
     env: dict[str, Decimal | list[Decimal]] = {}
     value_names: set[str] = set()
     for item in values:
         if not isinstance(item, Mapping):
-            raise _ComputeError("invalid_input", "Each entry in values must be an object.")
-        vname = _validate_identifier(item.get("name"), label="Value name", error_code="invalid_input")
+            raise _ComputeError(
+                "invalid_input", "Each entry in values must be an object."
+            )
+        vname = _validate_identifier(
+            item.get("name"), label="Value name", error_code="invalid_input"
+        )
         if vname in value_names:
-            raise _ComputeError("invalid_input", f"Duplicate value name {vname!r}.")
+            raise _ComputeError(
+                "invalid_input", f"Duplicate value name {vname!r}."
+            )
         raw_val = item.get("value", "")
         raw_series = item.get("series", [])
         if raw_val is None:
@@ -692,9 +862,16 @@ def _evaluate_batch_inner(
         if raw_series is None:
             raw_series = []
         if not isinstance(raw_val, str):
-            raise _ComputeError("invalid_input", f"Value {vname!r}.value must be a string.")
-        if not isinstance(raw_series, Sequence) or isinstance(raw_series, (str, bytes)):
-            raise _ComputeError("invalid_input", f"Value {vname!r}.series must be a list of decimal strings.")
+            raise _ComputeError(
+                "invalid_input", f"Value {vname!r}.value must be a string."
+            )
+        if not isinstance(raw_series, Sequence) or isinstance(
+            raw_series, (str, bytes)
+        ):
+            raise _ComputeError(
+                "invalid_input",
+                f"Value {vname!r}.series must be a list of decimal strings.",
+            )
         has_val = bool(raw_val.strip())
         has_series = len(raw_series) > 0
         if has_val == has_series:
@@ -703,7 +880,9 @@ def _evaluate_batch_inner(
                 f"Value {vname!r} must set exactly one of 'value' or non-empty 'series'.",
             )
         if has_val:
-            env[vname] = _parse_decimal_strict(raw_val, label=f"Value {vname!r}", error_code="invalid_input")
+            env[vname] = _parse_decimal_strict(
+                raw_val, label=f"Value {vname!r}", error_code="invalid_input"
+            )
         else:
             if len(raw_series) > MAX_COLLECTION_LEN:
                 raise _ComputeError(
@@ -718,7 +897,11 @@ def _evaluate_batch_inner(
                         f"Value {vname!r}.series[{idx}] must be a decimal string.",
                     )
                 parsed_series.append(
-                    _parse_decimal_strict(elem, label=f"Value {vname!r}.series[{idx}]", error_code="invalid_input")
+                    _parse_decimal_strict(
+                        elem,
+                        label=f"Value {vname!r}.series[{idx}]",
+                        error_code="invalid_input",
+                    )
                 )
             env[vname] = parsed_series
         value_names.add(vname)
@@ -753,11 +936,16 @@ def _evaluate_batch_inner(
 
         for entry in expressions:
             if not isinstance(entry, Mapping):
-                raise _ComputeError("invalid_input", "Each expression entry must be an object.")
+                raise _ComputeError(
+                    "invalid_input", "Each expression entry must be an object."
+                )
             raw_name = entry.get("name")
             ename_hint = raw_name if isinstance(raw_name, str) else ""
             ename = _validate_identifier(
-                raw_name, label="Expression name", error_code="invalid_expression", expression_name=ename_hint
+                raw_name,
+                label="Expression name",
+                error_code="invalid_expression",
+                expression_name=ename_hint,
             )
             if ename in value_names:
                 raise _ComputeError(
@@ -775,7 +963,11 @@ def _evaluate_batch_inner(
 
             raw_expr = entry.get("expr")
             if not isinstance(raw_expr, str) or not raw_expr.strip():
-                raise _ComputeError("invalid_expression", "Expression must be a non-empty string.", ename)
+                raise _ComputeError(
+                    "invalid_expression",
+                    "Expression must be a non-empty string.",
+                    ename,
+                )
             if len(raw_expr) > MAX_EXPR_LEN:
                 raise _ComputeError(
                     "invalid_expression",
@@ -788,7 +980,9 @@ def _evaluate_batch_inner(
                 if (
                     isinstance(round_digits, bool)
                     or not isinstance(round_digits, int)
-                    or not (MIN_ROUND_DIGITS <= round_digits <= MAX_ROUND_DIGITS)
+                    or not (
+                        MIN_ROUND_DIGITS <= round_digits <= MAX_ROUND_DIGITS
+                    )
                 ):
                     raise _ComputeError(
                         "invalid_expression",
@@ -799,12 +993,18 @@ def _evaluate_batch_inner(
             if unit is None:
                 unit = ""
             if not isinstance(unit, str):
-                raise _ComputeError("invalid_expression", "unit must be a string.", ename)
+                raise _ComputeError(
+                    "invalid_expression", "unit must be a string.", ename
+                )
 
             try:
                 tree = ast.parse(raw_expr, mode="eval")
             except SyntaxError as exc:
-                raise _ComputeError("invalid_expression", f"Syntax error in expression: {exc.msg}.", ename) from exc
+                raise _ComputeError(
+                    "invalid_expression",
+                    f"Syntax error in expression: {exc.msg}.",
+                    ename,
+                ) from exc
             _validate_ast(tree, expression_name=ename)
 
             val = _eval_node(
@@ -815,9 +1015,13 @@ def _evaluate_batch_inner(
                 record_resolved=record_resolved,
                 record_skipped=record_skipped,
             )
-            scalar = _require_decimal(val, label=f"Expression {ename!r} result", expression_name=ename)
+            scalar = _require_decimal(
+                val, label=f"Expression {ename!r} result", expression_name=ename
+            )
             scalar = _normalize_zero(scalar)
-            display_str, exact_str = _format_rounded(scalar, round_digits, expression_name=ename)
+            display_str, exact_str = _format_rounded(
+                scalar, round_digits, expression_name=ename
+            )
             env[ename] = scalar
             results_out[ename] = {
                 "value": display_str,
@@ -849,11 +1053,20 @@ def _eval_node(
         v = node.value
         if v is None or isinstance(v, (bool, str)):
             return v
-        return _parse_decimal_strict(v, label="Numeric literal", error_code="invalid_expression", expression_name=expression_name)
+        return _parse_decimal_strict(
+            v,
+            label="Numeric literal",
+            error_code="invalid_expression",
+            expression_name=expression_name,
+        )
 
     if isinstance(node, ast.Name):
         if node.id not in env:
-            raise _ComputeError("invalid_expression", f"Unknown identifier {node.id!r}.", expression_name)
+            raise _ComputeError(
+                "invalid_expression",
+                f"Unknown identifier {node.id!r}.",
+                expression_name,
+            )
         return env[node.id]
 
     if isinstance(node, (ast.List, ast.Tuple)):
@@ -920,7 +1133,9 @@ def _eval_node(
                 res = left * right
             elif isinstance(node.op, ast.Div):
                 if right == 0:
-                    raise _ComputeError("division_by_zero", "Division by zero.", expression_name)
+                    raise _ComputeError(
+                        "division_by_zero", "Division by zero.", expression_name
+                    )
                 res = left / right
             elif isinstance(node.op, ast.Pow):
                 if abs(right) > MAX_ABS_EXPONENT:
@@ -931,18 +1146,34 @@ def _eval_node(
                     )
                 res = left**right
             else:
-                raise _ComputeError("invalid_expression", "Unsupported operator.", expression_name)
+                raise _ComputeError(
+                    "invalid_expression",
+                    "Unsupported operator.",
+                    expression_name,
+                )
         except (decimal.DivisionByZero, ZeroDivisionError) as exc:
-            raise _ComputeError("division_by_zero", "Division by zero.", expression_name) from exc
+            raise _ComputeError(
+                "division_by_zero", "Division by zero.", expression_name
+            ) from exc
         except (decimal.InvalidOperation, decimal.Overflow) as exc:
-            raise _ComputeError("invalid_expression", f"Decimal operation failed: {exc}", expression_name) from exc
+            raise _ComputeError(
+                "invalid_expression",
+                f"Decimal operation failed: {exc}",
+                expression_name,
+            ) from exc
         if not res.is_finite():
-            raise _ComputeError("invalid_expression", "Result is not finite.", expression_name)
+            raise _ComputeError(
+                "invalid_expression", "Result is not finite.", expression_name
+            )
         return _normalize_zero(res)
 
     if isinstance(node, ast.Call):
         if not isinstance(node.func, ast.Name):
-            raise _ComputeError("invalid_expression", "Indirect calls are not allowed.", expression_name)
+            raise _ComputeError(
+                "invalid_expression",
+                "Indirect calls are not allowed.",
+                expression_name,
+            )
         fname = node.func.id
         args = [
             _eval_node(
@@ -976,7 +1207,11 @@ def _eval_node(
             record_skipped=record_skipped,
         )
 
-    raise _ComputeError("invalid_expression", f"Unsupported expression node {type(node).__name__}.", expression_name)
+    raise _ComputeError(
+        "invalid_expression",
+        f"Unsupported expression node {type(node).__name__}.",
+        expression_name,
+    )
 
 
 def _eval_call(
@@ -991,55 +1226,99 @@ def _eval_call(
 ) -> Any:
     try:
         if fname == "sum":
-            vals = _extract_variadic_or_sequence(args, func_name="sum", expression_name=expression_name)
+            vals = _extract_variadic_or_sequence(
+                args, func_name="sum", expression_name=expression_name
+            )
             total = Decimal("0")
             for v in vals:
                 total += v
             return _normalize_zero(total)
 
         if fname == "mean":
-            vals = _extract_variadic_or_sequence(args, func_name="mean", expression_name=expression_name)
+            vals = _extract_variadic_or_sequence(
+                args, func_name="mean", expression_name=expression_name
+            )
             total = Decimal("0")
             for v in vals:
                 total += v
             return _normalize_zero(total / Decimal(len(vals)))
 
         if fname == "median":
-            vals = sorted(_extract_variadic_or_sequence(args, func_name="median", expression_name=expression_name))
-            n = len(vals)
+            ordered = sorted(
+                _extract_variadic_or_sequence(
+                    args, func_name="median", expression_name=expression_name
+                )
+            )
+            n = len(ordered)
             mid = n // 2
             if n % 2 == 1:
-                return _normalize_zero(vals[mid])
-            return _normalize_zero((vals[mid - 1] + vals[mid]) / Decimal(2))
+                return _normalize_zero(ordered[mid])
+            return _normalize_zero(
+                (ordered[mid - 1] + ordered[mid]) / Decimal(2)
+            )
 
         if fname == "min":
-            vals = _extract_variadic_or_sequence(args, func_name="min", expression_name=expression_name)
+            vals = _extract_variadic_or_sequence(
+                args, func_name="min", expression_name=expression_name
+            )
             return _normalize_zero(min(vals))
 
         if fname == "max":
-            vals = _extract_variadic_or_sequence(args, func_name="max", expression_name=expression_name)
+            vals = _extract_variadic_or_sequence(
+                args, func_name="max", expression_name=expression_name
+            )
             return _normalize_zero(max(vals))
 
         if fname == "count":
-            if len(args) != 1 or not isinstance(args[0], (list, tuple, KeyedSeries)):
-                raise _ComputeError("invalid_expression", "count() requires a single sequence argument.", expression_name)
-            vals = _extract_decimal_sequence(args[0], label="count() input", expression_name=expression_name)
+            if len(args) != 1 or not isinstance(
+                args[0], (list, tuple, KeyedSeries)
+            ):
+                raise _ComputeError(
+                    "invalid_expression",
+                    "count() requires a single sequence argument.",
+                    expression_name,
+                )
+            vals = _extract_decimal_sequence(
+                args[0], label="count() input", expression_name=expression_name
+            )
             return Decimal(len(vals))
 
         if fname == "abs":
             if len(args) != 1:
-                raise _ComputeError("invalid_expression", "abs() requires exactly 1 argument.", expression_name)
-            return _normalize_zero(abs(_require_decimal(args[0], label="abs() argument", expression_name=expression_name)))
+                raise _ComputeError(
+                    "invalid_expression",
+                    "abs() requires exactly 1 argument.",
+                    expression_name,
+                )
+            return _normalize_zero(
+                abs(
+                    _require_decimal(
+                        args[0],
+                        label="abs() argument",
+                        expression_name=expression_name,
+                    )
+                )
+            )
 
         if fname == "round":
             if len(args) not in (1, 2):
-                raise _ComputeError("invalid_expression", "round() requires 1 or 2 arguments.", expression_name)
-            val = _require_decimal(args[0], label="round() value", expression_name=expression_name)
+                raise _ComputeError(
+                    "invalid_expression",
+                    "round() requires 1 or 2 arguments.",
+                    expression_name,
+                )
+            val = _require_decimal(
+                args[0], label="round() value", expression_name=expression_name
+            )
             if len(args) == 1:
                 ndigits = 0
             else:
                 raw_n = args[1]
-                if isinstance(raw_n, bool) or not isinstance(raw_n, Decimal) or raw_n != raw_n.to_integral_value():
+                if (
+                    isinstance(raw_n, bool)
+                    or not isinstance(raw_n, Decimal)
+                    or raw_n != raw_n.to_integral_value()
+                ):
                     raise _ComputeError(
                         "invalid_expression",
                         "round() ndigits must be an integer between -6 and 12.",
@@ -1053,26 +1332,59 @@ def _eval_call(
                         expression_name,
                     )
             quant = Decimal(1).scaleb(-ndigits)
-            return _normalize_zero(val.quantize(quant, rounding=decimal.ROUND_HALF_UP))
+            return _normalize_zero(
+                val.quantize(quant, rounding=decimal.ROUND_HALF_UP)
+            )
 
         if fname == "pct_change":
             if len(args) != 2:
-                raise _ComputeError("invalid_expression", "pct_change(new, old) requires 2 arguments.", expression_name)
-            new_val = _require_decimal(args[0], label="pct_change() new", expression_name=expression_name)
-            old_val = _require_decimal(args[1], label="pct_change() old", expression_name=expression_name)
+                raise _ComputeError(
+                    "invalid_expression",
+                    "pct_change(new, old) requires 2 arguments.",
+                    expression_name,
+                )
+            new_val = _require_decimal(
+                args[0],
+                label="pct_change() new",
+                expression_name=expression_name,
+            )
+            old_val = _require_decimal(
+                args[1],
+                label="pct_change() old",
+                expression_name=expression_name,
+            )
             if old_val == 0:
-                raise _ComputeError("division_by_zero", "pct_change() old value cannot be zero.", expression_name)
+                raise _ComputeError(
+                    "division_by_zero",
+                    "pct_change() old value cannot be zero.",
+                    expression_name,
+                )
             return _normalize_zero((new_val - old_val) / old_val)
 
         if fname == "cagr":
             if len(args) != 3:
                 raise _ComputeError(
-                    "invalid_expression", "cagr(end_val, start_val, periods) requires 3 arguments.", expression_name
+                    "invalid_expression",
+                    "cagr(end_val, start_val, periods) requires 3 arguments.",
+                    expression_name,
                 )
-            end_val = _require_decimal(args[0], label="cagr() end_val", expression_name=expression_name)
-            start_val = _require_decimal(args[1], label="cagr() start_val", expression_name=expression_name)
-            periods = _require_decimal(args[2], label="cagr() periods", expression_name=expression_name)
-            if start_val <= 0 or end_val <= 0 or periods <= 0 or periods > MAX_ABS_EXPONENT:
+            end_val = _require_decimal(
+                args[0], label="cagr() end_val", expression_name=expression_name
+            )
+            start_val = _require_decimal(
+                args[1],
+                label="cagr() start_val",
+                expression_name=expression_name,
+            )
+            periods = _require_decimal(
+                args[2], label="cagr() periods", expression_name=expression_name
+            )
+            if (
+                start_val <= 0
+                or end_val <= 0
+                or periods <= 0
+                or periods > MAX_ABS_EXPONENT
+            ):
                 raise _ComputeError(
                     "invalid_expression",
                     f"cagr() requires end_val > 0, start_val > 0, and 0 < periods <= {MAX_ABS_EXPONENT}.",
@@ -1080,28 +1392,55 @@ def _eval_call(
                 )
             res = (end_val / start_val) ** (Decimal(1) / periods) - Decimal(1)
             if not res.is_finite():
-                raise _ComputeError("invalid_expression", "cagr() result is not finite.", expression_name)
+                raise _ComputeError(
+                    "invalid_expression",
+                    "cagr() result is not finite.",
+                    expression_name,
+                )
             return _normalize_zero(res)
 
         if fname == "ratio":
             if len(args) != 2:
-                raise _ComputeError("invalid_expression", "ratio(num, den) requires 2 arguments.", expression_name)
-            num = _require_decimal(args[0], label="ratio() num", expression_name=expression_name)
-            den = _require_decimal(args[1], label="ratio() den", expression_name=expression_name)
+                raise _ComputeError(
+                    "invalid_expression",
+                    "ratio(num, den) requires 2 arguments.",
+                    expression_name,
+                )
+            num = _require_decimal(
+                args[0], label="ratio() num", expression_name=expression_name
+            )
+            den = _require_decimal(
+                args[1], label="ratio() den", expression_name=expression_name
+            )
             if den == 0:
-                raise _ComputeError("division_by_zero", "ratio() denominator cannot be zero.", expression_name)
+                raise _ComputeError(
+                    "division_by_zero",
+                    "ratio() denominator cannot be zero.",
+                    expression_name,
+                )
             return _normalize_zero(num / den)
 
         if fname == "weighted_avg":
             if len(args) != 2:
                 raise _ComputeError(
-                    "invalid_expression", "weighted_avg(values_list, weights_list) requires 2 arguments.", expression_name
+                    "invalid_expression",
+                    "weighted_avg(values_list, weights_list) requires 2 arguments.",
+                    expression_name,
                 )
-            return _eval_weighted_avg(args[0], args[1], expression_name=expression_name, record_skipped=record_skipped)
+            return _eval_weighted_avg(
+                args[0],
+                args[1],
+                expression_name=expression_name,
+                record_skipped=record_skipped,
+            )
 
         if fname == "reported":
             return _eval_reported(
-                args, kwargs, turn_index=turn_index, expression_name=expression_name, record_resolved=record_resolved
+                args,
+                kwargs,
+                turn_index=turn_index,
+                expression_name=expression_name,
+                record_resolved=record_resolved,
             )
 
         if fname == "col":
@@ -1116,19 +1455,35 @@ def _eval_call(
 
         if fname == "fact":
             return _eval_fact(
-                args, kwargs, turn_index=turn_index, expression_name=expression_name, record_resolved=record_resolved
+                args,
+                kwargs,
+                turn_index=turn_index,
+                expression_name=expression_name,
+                record_resolved=record_resolved,
             )
 
         if fname == "prev":
             return _eval_prev(
-                args, kwargs, turn_index=turn_index, expression_name=expression_name, record_resolved=record_resolved
+                args,
+                kwargs,
+                turn_index=turn_index,
+                expression_name=expression_name,
+                record_resolved=record_resolved,
             )
     except (decimal.DivisionByZero, ZeroDivisionError) as exc:
-        raise _ComputeError("division_by_zero", "Division by zero.", expression_name) from exc
+        raise _ComputeError(
+            "division_by_zero", "Division by zero.", expression_name
+        ) from exc
     except (decimal.InvalidOperation, decimal.Overflow) as exc:
-        raise _ComputeError("invalid_expression", f"Decimal operation failed: {exc}", expression_name) from exc
+        raise _ComputeError(
+            "invalid_expression",
+            f"Decimal operation failed: {exc}",
+            expression_name,
+        ) from exc
 
-    raise _ComputeError("invalid_expression", f"Unknown function {fname!r}.", expression_name)
+    raise _ComputeError(
+        "invalid_expression", f"Unknown function {fname!r}.", expression_name
+    )
 
 
 def _eval_weighted_avg(
@@ -1138,7 +1493,9 @@ def _eval_weighted_avg(
     expression_name: str,
     record_skipped: Any,
 ) -> Decimal:
-    if isinstance(values_arg, KeyedSeries) and isinstance(weights_arg, KeyedSeries):
+    if isinstance(values_arg, KeyedSeries) and isinstance(
+        weights_arg, KeyedSeries
+    ):
         val_map = dict(values_arg.items)
         wt_map = dict(weights_arg.items)
         val_keys = [t for t, _ in values_arg.items]
@@ -1166,8 +1523,16 @@ def _eval_weighted_avg(
                 expression_name,
             )
     else:
-        vals = _extract_decimal_sequence(values_arg, label="weighted_avg() values", expression_name=expression_name)
-        wts = _extract_decimal_sequence(weights_arg, label="weighted_avg() weights", expression_name=expression_name)
+        vals = _extract_decimal_sequence(
+            values_arg,
+            label="weighted_avg() values",
+            expression_name=expression_name,
+        )
+        wts = _extract_decimal_sequence(
+            weights_arg,
+            label="weighted_avg() weights",
+            expression_name=expression_name,
+        )
         if not vals or len(vals) != len(wts):
             raise _ComputeError(
                 "invalid_expression",
@@ -1182,7 +1547,11 @@ def _eval_weighted_avg(
         num += v * w
         den += w
     if den == 0:
-        raise _ComputeError("division_by_zero", "weighted_avg() weights sum to zero.", expression_name)
+        raise _ComputeError(
+            "division_by_zero",
+            "weighted_avg() weights sum to zero.",
+            expression_name,
+        )
     return _normalize_zero(num / den)
 
 
@@ -1195,15 +1564,30 @@ def _eval_reported(
     record_resolved: Any,
 ) -> Decimal:
     bound = _bind_selector_args(
-        "reported", ("ticker", "field", "fy"), {"fy": "latest"}, args, kwargs, expression_name=expression_name
+        "reported",
+        ("ticker", "field", "fy"),
+        {"fy": "latest"},
+        args,
+        kwargs,
+        expression_name=expression_name,
     )
     raw_ticker = bound["ticker"]
     raw_field = bound["field"]
     if not isinstance(raw_ticker, str) or not raw_ticker.strip():
-        raise _ComputeError("invalid_expression", "reported() ticker must be a non-empty string.", expression_name)
+        raise _ComputeError(
+            "invalid_expression",
+            "reported() ticker must be a non-empty string.",
+            expression_name,
+        )
     if not isinstance(raw_field, str) or not raw_field.strip():
-        raise _ComputeError("invalid_expression", "reported() field must be a non-empty string.", expression_name)
-    fy_int, fy_label = _parse_fy_arg(bound["fy"], expression_name=expression_name)
+        raise _ComputeError(
+            "invalid_expression",
+            "reported() field must be a non-empty string.",
+            expression_name,
+        )
+    fy_int, fy_label = _parse_fy_arg(
+        bound["fy"], expression_name=expression_name
+    )
 
     ticker = raw_ticker.strip().upper()
     field = raw_field.strip().lower()
@@ -1237,7 +1621,9 @@ def _eval_reported(
             expression_name,
         )
     val = fy_fields[field]
-    record_resolved(f"reported({ticker},{field},{target_fy})", val, expression_name)
+    record_resolved(
+        f"reported({ticker},{field},{target_fy})", val, expression_name
+    )
     return val
 
 
@@ -1260,17 +1646,31 @@ def _eval_col(
     )
     raw_field = bound["field"]
     if not isinstance(raw_field, str) or not raw_field.strip():
-        raise _ComputeError("invalid_expression", "col() field must be a non-empty string.", expression_name)
-    fy_int, fy_label = _parse_fy_arg(bound["fy"], expression_name=expression_name)
+        raise _ComputeError(
+            "invalid_expression",
+            "col() field must be a non-empty string.",
+            expression_name,
+        )
+    fy_int, fy_label = _parse_fy_arg(
+        bound["fy"], expression_name=expression_name
+    )
     skip_missing = bound["skip_missing"]
     if not isinstance(skip_missing, bool):
-        raise _ComputeError("invalid_expression", "col() skip_missing must be a boolean.", expression_name)
+        raise _ComputeError(
+            "invalid_expression",
+            "col() skip_missing must be a boolean.",
+            expression_name,
+        )
 
     raw_tickers = bound["tickers"]
     explicit_tickers: list[str] | None = None
     if raw_tickers is not None:
         if not isinstance(raw_tickers, (list, tuple)) or not raw_tickers:
-            raise _ComputeError("invalid_expression", "col() tickers must be a non-empty list of strings.", expression_name)
+            raise _ComputeError(
+                "invalid_expression",
+                "col() tickers must be a non-empty list of strings.",
+                expression_name,
+            )
         if len(raw_tickers) > MAX_COLLECTION_LEN:
             raise _ComputeError(
                 "invalid_expression",
@@ -1281,7 +1681,11 @@ def _eval_col(
         seen: set[str] = set()
         for item in raw_tickers:
             if not isinstance(item, str) or not item.strip():
-                raise _ComputeError("invalid_expression", "col() tickers must contain non-empty strings.", expression_name)
+                raise _ComputeError(
+                    "invalid_expression",
+                    "col() tickers must contain non-empty strings.",
+                    expression_name,
+                )
             sym = item.strip().upper()
             if sym not in seen:
                 seen.add(sym)
@@ -1294,7 +1698,11 @@ def _eval_col(
             f"No session tool outputs available to resolve col({field!r}, {fy_label!r}).",
             expression_name,
         )
-    target_tickers = explicit_tickers if explicit_tickers is not None else list(turn_index.get("last_reported_tickers") or [])
+    target_tickers = (
+        explicit_tickers
+        if explicit_tickers is not None
+        else list(turn_index.get("last_reported_tickers") or [])
+    )
     if not target_tickers:
         raise _ComputeError(
             "missing_reference",
@@ -1315,7 +1723,11 @@ def _eval_col(
     for ticker in target_tickers:
         ticker_fys = reported_map.get(ticker)
         target_fy = latest_fy_map.get(ticker) if fy_int is None else fy_int
-        val = ticker_fys.get(target_fy, {}).get(field) if (ticker_fys and target_fy is not None) else None
+        val = (
+            ticker_fys.get(target_fy, {}).get(field)
+            if (ticker_fys and target_fy is not None)
+            else None
+        )
         if val is None:
             skip_key = f"{ticker}:{field}:{fy_label}"
             if skip_missing:
@@ -1334,7 +1746,9 @@ def _eval_col(
                 expression_name,
             )
         items.append((ticker, val))
-        record_resolved(f"reported({ticker},{field},{target_fy})", val, expression_name)
+        record_resolved(
+            f"reported({ticker},{field},{target_fy})", val, expression_name
+        )
 
     if not items:
         raise _ComputeError(
@@ -1359,13 +1773,28 @@ def _eval_fact(
     expression_name: str,
     record_resolved: Any,
 ) -> Decimal:
-    bound = _bind_selector_args("fact", ("ticker", "metric"), {}, args, kwargs, expression_name=expression_name)
+    bound = _bind_selector_args(
+        "fact",
+        ("ticker", "metric"),
+        {},
+        args,
+        kwargs,
+        expression_name=expression_name,
+    )
     raw_ticker = bound["ticker"]
     raw_metric = bound["metric"]
     if not isinstance(raw_ticker, str) or not raw_ticker.strip():
-        raise _ComputeError("invalid_expression", "fact() ticker must be a non-empty string.", expression_name)
+        raise _ComputeError(
+            "invalid_expression",
+            "fact() ticker must be a non-empty string.",
+            expression_name,
+        )
     if not isinstance(raw_metric, str) or not raw_metric.strip():
-        raise _ComputeError("invalid_expression", "fact() metric must be a non-empty string.", expression_name)
+        raise _ComputeError(
+            "invalid_expression",
+            "fact() metric must be a non-empty string.",
+            expression_name,
+        )
     ticker = raw_ticker.strip().upper()
     metric = raw_metric.strip().lower()
     if turn_index is None:
@@ -1394,10 +1823,16 @@ def _eval_prev(
     expression_name: str,
     record_resolved: Any,
 ) -> Decimal:
-    bound = _bind_selector_args("prev", ("name",), {}, args, kwargs, expression_name=expression_name)
+    bound = _bind_selector_args(
+        "prev", ("name",), {}, args, kwargs, expression_name=expression_name
+    )
     raw_name = bound["name"]
     if not isinstance(raw_name, str) or not raw_name.strip():
-        raise _ComputeError("invalid_expression", "prev() name must be a non-empty string.", expression_name)
+        raise _ComputeError(
+            "invalid_expression",
+            "prev() name must be a non-empty string.",
+            expression_name,
+        )
     name = raw_name.strip()
     if turn_index is None:
         raise _ComputeError(

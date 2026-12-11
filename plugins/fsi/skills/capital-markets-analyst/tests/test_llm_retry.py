@@ -21,7 +21,14 @@ from scripts import llm_retry
 
 
 class _StatusError(Exception):
-    def __init__(self, message: str, *, code: Any = None, status_code: Any = None, response_status: Any = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: Any = None,
+        status_code: Any = None,
+        response_status: Any = None,
+    ) -> None:
         super().__init__(message)
         if code is not None:
             self.code = code
@@ -48,7 +55,9 @@ def test_import_llm_retry_does_not_import_google_adk() -> None:
         text=True,
         check=False,
     )
-    assert proc.returncode == 0, f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+    assert proc.returncode == 0, (
+        f"stdout={proc.stdout!r} stderr={proc.stderr!r}"
+    )
     assert proc.stdout == ""
     lines = [line for line in proc.stderr.splitlines() if line.strip()]
     assert len(lines) == 1
@@ -68,7 +77,9 @@ def test_import_llm_retry_does_not_import_google_adk() -> None:
         TimeoutError("timed out"),
         ConnectionResetError("reset by peer"),
         http.client.RemoteDisconnected("closed"),
-        httpx.RemoteProtocolError("Server disconnected without sending a response."),
+        httpx.RemoteProtocolError(
+            "Server disconnected without sending a response."
+        ),
         httpx.ReadError("read failed"),
         httpx.ConnectError("connect failed"),
         httpx.ReadTimeout("timeout"),
@@ -151,7 +162,9 @@ def test_is_timeout_error_cases() -> None:
     assert llm_retry.is_timeout_error(ValueError("DEADLINE_EXCEEDED")) is False
 
 
-def test_call_with_retry_jitter_bounds_sleep_cap_and_stats(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_call_with_retry_jitter_bounds_sleep_cap_and_stats(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     sleeps: list[float] = []
     monkeypatch.setattr(llm_retry.random, "uniform", lambda lo, hi: hi)
 
@@ -164,7 +177,9 @@ def test_call_with_retry_jitter_bounds_sleep_cap_and_stats(monkeypatch: pytest.M
             raise _StatusError("quota", code=429)
         return "ok"
 
-    result, retries = llm_retry.call_with_retry(flaky, sleep_fn=sleeps.append, stats=stats)
+    result, retries = llm_retry.call_with_retry(
+        flaky, sleep_fn=sleeps.append, stats=stats
+    )
     assert result == "ok"
     assert retries == 3
     assert stats.retries == 3
@@ -188,7 +203,9 @@ def test_call_with_retry_jitter_bounds_sleep_cap_and_stats(monkeypatch: pytest.M
     assert sum(sleeps) == pytest.approx(4.5)
 
 
-def test_call_with_retry_timeout_and_mixed_stopping_rules(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_call_with_retry_timeout_and_mixed_stopping_rules(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(llm_retry.random, "uniform", lambda lo, hi: hi)
 
     # Pure timeouts: max_timeout_attempts=2 -> 2 attempts (1 retry, sleep <= 1.0s).
@@ -201,7 +218,9 @@ def test_call_with_retry_timeout_and_mixed_stopping_rules(monkeypatch: pytest.Mo
         raise TimeoutError("slow")
 
     with pytest.raises(TimeoutError):
-        llm_retry.call_with_retry(always_timeout, sleep_fn=sleeps.append, stats=stats)
+        llm_retry.call_with_retry(
+            always_timeout, sleep_fn=sleeps.append, stats=stats
+        )
     assert calls["n"] == 2
     assert stats.retries == 1
     assert sleeps == [1.0]
@@ -209,18 +228,29 @@ def test_call_with_retry_timeout_and_mixed_stopping_rules(monkeypatch: pytest.Mo
     # Mixed: fast 429, then timeout, then timeout -> stops at 3rd attempt (2nd timeout).
     sleeps.clear()
     stats_mixed = llm_retry.RetryStats()
-    seq = iter([_StatusError("429", code=429), TimeoutError("t1"), TimeoutError("t2"), _StatusError("429", code=429)])
+    seq = iter(
+        [
+            _StatusError("429", code=429),
+            TimeoutError("t1"),
+            TimeoutError("t2"),
+            _StatusError("429", code=429),
+        ]
+    )
 
     def mixed() -> None:
         raise next(seq)
 
     with pytest.raises(TimeoutError):
-        llm_retry.call_with_retry(mixed, sleep_fn=sleeps.append, stats=stats_mixed)
+        llm_retry.call_with_retry(
+            mixed, sleep_fn=sleeps.append, stats=stats_mixed
+        )
     assert stats_mixed.retries == 2
     assert sleeps == [1.0, 2.0]
 
 
-def test_call_with_retry_resolves_time_sleep_at_call_time_and_fails_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_call_with_retry_resolves_time_sleep_at_call_time_and_fails_fast(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     recorded: list[float] = []
     monkeypatch.setattr(llm_retry.time, "sleep", recorded.append)
 
@@ -249,7 +279,9 @@ def test_call_with_retry_resolves_time_sleep_at_call_time_and_fails_fast(monkeyp
     assert recorded == []
 
 
-def test_retrying_gemini_retries_preserves_http_options_and_restores_contents(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_retrying_gemini_retries_preserves_http_options_and_restores_contents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from google.adk.models.google_llm import Gemini
     from google.adk.models.llm_request import LlmRequest
     from google.genai import types
@@ -268,18 +300,26 @@ def test_retrying_gemini_retries_preserves_http_options_and_restores_contents(mo
         seen_contents_len.append(len(llm_request.contents))
         seen_http.append(llm_request.config.http_options)
         # Simulate Gemini._maybe_append_user_content mutating contents in place.
-        llm_request.contents.append(types.Content(role="user", parts=[types.Part(text="mutated")]))
+        llm_request.contents.append(
+            types.Content(role="user", parts=[types.Part(text="mutated")])
+        )
         if attempt_counter["n"] < 3:
             raise httpx.RemoteProtocolError("Server disconnected")
-        yield SimpleNamespace(content=types.Content(role="model", parts=[types.Part(text="ok")]))
+        yield SimpleNamespace(
+            content=types.Content(role="model", parts=[types.Part(text="ok")])
+        )
 
     monkeypatch.setattr(Gemini, "generate_content_async", fake_super)
 
-    model = llm_retry.make_retrying_gemini("gemini-3.8-flash", attempt_timeout_s=45.0, sleep_fn=fake_sleep)
+    model = llm_retry.make_retrying_gemini(
+        "gemini-3.8-flash", attempt_timeout_s=45.0, sleep_fn=fake_sleep
+    )
     assert model.retry_options is not None
     assert model.retry_options.attempts == 1
 
-    orig_http = types.HttpOptions(headers={"X-Test": "yes"}, api_version="v1beta1")
+    orig_http = types.HttpOptions(
+        headers={"X-Test": "yes"}, api_version="v1beta1"
+    )
     req = LlmRequest(
         model="gemini-3.8-flash",
         contents=[types.Content(role="user", parts=[types.Part(text="hello")])],
@@ -307,7 +347,9 @@ def test_retrying_gemini_retries_preserves_http_options_and_restores_contents(mo
     assert orig_http.timeout is None
 
 
-def test_retrying_gemini_no_replay_after_partial_or_thought_chunk(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_retrying_gemini_no_replay_after_partial_or_thought_chunk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from google.adk.models.google_llm import Gemini
     from google.adk.models.llm_request import LlmRequest
     from google.genai import types
@@ -319,7 +361,10 @@ def test_retrying_gemini_no_replay_after_partial_or_thought_chunk(monkeypatch: p
         # Even a thought-only or partial chunk must trip yielded_any and suppress retry.
         yield SimpleNamespace(
             partial=True,
-            content=types.Content(role="model", parts=[types.Part(text="thinking...", thought=True)]),
+            content=types.Content(
+                role="model",
+                parts=[types.Part(text="thinking...", thought=True)],
+            ),
         )
         raise httpx.RemoteProtocolError("Server disconnected mid-stream")
 
@@ -328,7 +373,9 @@ def test_retrying_gemini_no_replay_after_partial_or_thought_chunk(monkeypatch: p
     async def fake_sleep(seconds: float) -> None:
         raise AssertionError(f"must not sleep/retry after yielding: {seconds}")
 
-    model = llm_retry.make_retrying_gemini("gemini-3.8-flash", sleep_fn=fake_sleep)
+    model = llm_retry.make_retrying_gemini(
+        "gemini-3.8-flash", sleep_fn=fake_sleep
+    )
     req = LlmRequest(
         model="gemini-3.8-flash",
         contents=[types.Content(role="user", parts=[types.Part(text="hi")])],
@@ -345,7 +392,9 @@ def test_retrying_gemini_no_replay_after_partial_or_thought_chunk(monkeypatch: p
     assert calls["n"] == 1
 
 
-def test_scoped_retry_counter_isolated_across_concurrent_tasks(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_scoped_retry_counter_isolated_across_concurrent_tasks(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     from google.adk.models.google_llm import Gemini
     from google.adk.models.llm_request import LlmRequest
     from google.genai import types
@@ -358,14 +407,18 @@ def test_scoped_retry_counter_isolated_across_concurrent_tasks(monkeypatch: pyte
         if failures_left[tag] > 0:
             failures_left[tag] -= 1
             raise _StatusError("429", code=429)
-        yield SimpleNamespace(content=types.Content(role="model", parts=[types.Part(text=tag)]))
+        yield SimpleNamespace(
+            content=types.Content(role="model", parts=[types.Part(text=tag)])
+        )
 
     monkeypatch.setattr(Gemini, "generate_content_async", fake_super)
 
     async def zero_sleep(_: float) -> None:
         await asyncio.sleep(0)
 
-    model = llm_retry.make_retrying_gemini("gemini-3.8-flash", sleep_fn=zero_sleep)
+    model = llm_retry.make_retrying_gemini(
+        "gemini-3.8-flash", sleep_fn=zero_sleep
+    )
 
     async def run_one(tag: str) -> int:
         req = LlmRequest(
@@ -388,7 +441,12 @@ def test_log_event_writes_single_line_json_to_stderr_and_filters_level(
 ) -> None:
     monkeypatch.setenv("FSI_LOG_LEVEL", "WARNING")
     llm_retry.log_event("ignored_info", level="INFO", value=1)
-    llm_retry.log_event("kept_warn", level="WARNING", amount=Decimal("12.34"), path=Path("/tmp/x"))
+    llm_retry.log_event(
+        "kept_warn",
+        level="WARNING",
+        amount=Decimal("12.34"),
+        path=Path("/tmp/x"),
+    )
 
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -403,11 +461,15 @@ def test_log_event_writes_single_line_json_to_stderr_and_filters_level(
 
     # Repeated calls keep a single handler attached.
     logger = logging.getLogger(llm_retry.LOGGER_NAME)
-    fsi_handlers = [h for h in logger.handlers if getattr(h, "_fsi_stderr_handler", False)]
+    fsi_handlers = [
+        h for h in logger.handlers if getattr(h, "_fsi_stderr_handler", False)
+    ]
     assert len(fsi_handlers) == 1
 
 
-def test_build_root_agent_wraps_string_models_and_preserves_base_llm_doubles() -> None:
+def test_build_root_agent_wraps_string_models_and_preserves_base_llm_doubles() -> (
+    None
+):
     from collections.abc import AsyncGenerator
 
     from google.adk.models import BaseLlm, LlmResponse
@@ -416,24 +478,36 @@ def test_build_root_agent_wraps_string_models_and_preserves_base_llm_doubles() -
     from scripts import agent
 
     class _DummyLlm(BaseLlm):
-        async def generate_content_async(self, llm_request: Any, stream: bool = False) -> AsyncGenerator[LlmResponse, None]:
+        async def generate_content_async(
+            self, llm_request: Any, stream: bool = False
+        ) -> AsyncGenerator[LlmResponse, None]:
             if False:  # pragma: no cover
                 yield LlmResponse()
 
-    wrapped_default = agent.build_root_agent(review=False, filing_text=False, ltm_financials=False, market_data=False)
+    wrapped_default = agent.build_root_agent(
+        review=False, filing_text=False, ltm_financials=False, market_data=False
+    )
     assert isinstance(wrapped_default.model, Gemini)
     assert type(wrapped_default.model).__name__ == "RetryingGemini"
     assert wrapped_default.model.retry_options is not None
     assert wrapped_default.model.retry_options.attempts == 1
 
     wrapped_str = agent.build_root_agent(
-        "gemini-3.8-flash", review=False, filing_text=False, ltm_financials=False, market_data=False
+        "gemini-3.8-flash",
+        review=False,
+        filing_text=False,
+        ltm_financials=False,
+        market_data=False,
     )
     assert type(wrapped_str.model).__name__ == "RetryingGemini"
     assert wrapped_str.model.model == "gemini-3.8-flash"
 
     dummy = _DummyLlm(model="dummy-double")
     passthrough = agent.build_root_agent(
-        dummy, review=False, filing_text=False, ltm_financials=False, market_data=False
+        dummy,
+        review=False,
+        filing_text=False,
+        ltm_financials=False,
+        market_data=False,
     )
     assert passthrough.model is dummy

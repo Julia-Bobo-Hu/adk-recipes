@@ -13,7 +13,8 @@ from typing import Any
 
 from google.adk import agents, apps
 
-from scripts import answer_review, llm_retry, market_data as market_data_module, sec_lookup, tools
+from scripts import answer_review, llm_retry, sec_lookup, tools
+from scripts import market_data as market_data_module
 
 # Re-exported from zero-ADK scripts/tools.py so existing imports stay intact.
 DEFAULT_GEMINI_MODEL = tools.DEFAULT_GEMINI_MODEL
@@ -23,7 +24,9 @@ LTM_INSTRUCTION = tools.LTM_INSTRUCTION
 MARKET_DATA_INSTRUCTION = tools.MARKET_DATA_INSTRUCTION
 
 
-def _rule1_after_model_callback(callback_context: Any, llm_response: Any) -> None:
+def _rule1_after_model_callback(
+    callback_context: Any, llm_response: Any
+) -> Any:
     """Observe-only Rule 1 telemetry callback logging ungrounded prose numbers to stderr."""
     if getattr(llm_response, "partial", False):
         return None
@@ -54,10 +57,15 @@ def _rule1_after_model_callback(callback_context: Any, llm_response: Any) -> Non
     else:
         session = getattr(callback_context, "session", None)
         events = list(getattr(session, "events", None) or [])
-        invocation_id = str(getattr(callback_context, "invocation_id", "") or "")
+        invocation_id = str(
+            getattr(callback_context, "invocation_id", "") or ""
+        )
         user_content = getattr(callback_context, "user_content", None)
 
-    question = "".join(getattr(p, "text", None) or "" for p in (getattr(user_content, "parts", None) or []))
+    question = "".join(
+        getattr(p, "text", None) or ""
+        for p in (getattr(user_content, "parts", None) or [])
+    )
     current_results: list[dict[str, Any]] = []
     prior_results: list[dict[str, Any]] = []
     for event in events:
@@ -68,16 +76,24 @@ def _rule1_after_model_callback(callback_context: Any, llm_response: Any) -> Non
             continue
         bucket = (
             current_results
-            if invocation_id and getattr(event, "invocation_id", None) == invocation_id
+            if invocation_id
+            and getattr(event, "invocation_id", None) == invocation_id
             else prior_results
         )
         for resp in get_resps() or []:
-            bucket.append({"name": getattr(resp, "name", ""), "response": dict(getattr(resp, "response", None) or {})})
+            bucket.append(
+                {
+                    "name": getattr(resp, "name", ""),
+                    "response": dict(getattr(resp, "response", None) or {}),
+                }
+            )
     tool_results = [*prior_results, *current_results]
     if not tool_results:
         return None
 
-    flags = answer_review.detect_ungrounded_prose_numbers(text, tool_results, question)
+    flags = answer_review.detect_ungrounded_prose_numbers(
+        text, tool_results, question
+    )
     if flags:
         llm_retry.log_event(
             "rule1_prose_math",
@@ -116,10 +132,24 @@ def build_root_agent(
         market_data: Whether the agent also gets ``get_market_move`` (``tools.MARKET_DATA_TOOLS``).
             ``None`` follows ``FSI_MARKET_LIVE_LOOKUP``.
     """
-    callback = None if review is False else answer_review.make_review_callback(reviewer, always=review is True)
-    with_filing_text = sec_lookup.live_lookup_enabled() if filing_text is None else filing_text
-    with_ltm = sec_lookup.live_lookup_enabled() if ltm_financials is None else ltm_financials
-    with_market_data = market_data_module.live_lookup_enabled() if market_data is None else market_data
+    callback = (
+        None
+        if review is False
+        else answer_review.make_review_callback(reviewer, always=review is True)
+    )
+    with_filing_text = (
+        sec_lookup.live_lookup_enabled() if filing_text is None else filing_text
+    )
+    with_ltm = (
+        sec_lookup.live_lookup_enabled()
+        if ltm_financials is None
+        else ltm_financials
+    )
+    with_market_data = (
+        market_data_module.live_lookup_enabled()
+        if market_data is None
+        else market_data
+    )
     instruction = (
         INSTRUCTION
         + (FILING_TEXT_INSTRUCTION if with_filing_text else "")

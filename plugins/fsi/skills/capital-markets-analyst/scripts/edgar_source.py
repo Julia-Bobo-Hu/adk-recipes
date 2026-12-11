@@ -12,16 +12,16 @@ cache makes no network calls.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
-from datetime import date, datetime, timezone
-from decimal import Decimal
 import hashlib
-from html.parser import HTMLParser
 import json
 import os
-from pathlib import Path
 import re
 import time
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime
+from decimal import Decimal
+from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any
 from urllib.request import Request, urlopen
 
@@ -40,7 +40,25 @@ NORMALISATION_NOTE = (
 
 _SKIP_TAGS = frozenset({"script", "style", "ix:header"})
 _BLOCK_TAGS = frozenset(
-    {"p", "div", "br", "li", "ul", "ol", "table", "tr", "td", "th", "h1", "h2", "h3", "h4", "h5", "h6", "hr"}
+    {
+        "p",
+        "div",
+        "br",
+        "li",
+        "ul",
+        "ol",
+        "table",
+        "tr",
+        "td",
+        "th",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "hr",
+    }
 )
 _ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\ufeff\u00ad"))
 
@@ -80,7 +98,9 @@ class _FilingParser(HTMLParser):
                 self._length += len(piece)
                 self._ends_with_space = False
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+    def handle_starttag(
+        self, tag: str, attrs: list[tuple[str, str | None]]
+    ) -> None:
         if tag in _SKIP_TAGS:
             self._skip_depth += 1
             return
@@ -102,7 +122,9 @@ class _FilingParser(HTMLParser):
         if self._skip_depth:
             return
         if tag in ("td", "th") and self._row_stack and self._cell is not None:
-            cell_text = " ".join("".join(self._cell).translate(_ZERO_WIDTH).split())
+            cell_text = " ".join(
+                "".join(self._cell).translate(_ZERO_WIDTH).split()
+            )
             if cell_text:
                 self._row_stack[-1]["cells"].append(cell_text)
             self._cell = None
@@ -159,7 +181,9 @@ def row_text(cells: list[str]) -> str:
     return " | ".join(cells)
 
 
-def find_rows(filing: FilingText, cells_include: list[str], *, after_offset: int = 0) -> list[dict[str, Any]]:
+def find_rows(
+    filing: FilingText, cells_include: list[str], *, after_offset: int = 0
+) -> list[dict[str, Any]]:
     """Rows that contain every given cell text, in order, at or after ``after_offset``."""
     found: list[dict[str, Any]] = []
     for row in filing.rows:
@@ -183,7 +207,9 @@ def declared_user_agent() -> str:
         RuntimeError: the variable is empty, has no address, or holds a template address.
     """
     user_agent = os.environ.get(USER_AGENT_ENV, "").strip()
-    placeholder = any(marker in user_agent.lower() for marker in PLACEHOLDER_CONTACT_MARKERS)
+    placeholder = any(
+        marker in user_agent.lower() for marker in PLACEHOLDER_CONTACT_MARKERS
+    )
     if not user_agent or "@" not in user_agent or placeholder:
         raise RuntimeError(
             f"Set {USER_AGENT_ENV}='Your Organisation contact@your-domain', with your own organisation "
@@ -200,7 +226,9 @@ def sha256_bytes(payload: bytes) -> str:
 
 def utc_iso(timestamp: float) -> str:
     """Format a POSIX timestamp as an ISO-8601 UTC string."""
-    return datetime.fromtimestamp(timestamp, tz=timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return datetime.fromtimestamp(timestamp, tz=UTC).strftime(
+        "%Y-%m-%dT%H:%M:%SZ"
+    )
 
 
 class EdgarCache:
@@ -217,11 +245,21 @@ class EdgarCache:
         target = self.cache_dir / relative_path
         if not target.exists():
             if self.offline:
-                raise FileNotFoundError(f"{relative_path} is not cached and --offline was given.")
-            wait = SEC_MIN_INTERVAL_SECONDS - (time.monotonic() - self._last_request)
+                raise FileNotFoundError(
+                    f"{relative_path} is not cached and --offline was given."
+                )
+            wait = SEC_MIN_INTERVAL_SECONDS - (
+                time.monotonic() - self._last_request
+            )
             if wait > 0:
                 time.sleep(wait)
-            request = Request(url, headers={"User-Agent": declared_user_agent(), "Accept-Encoding": "identity"})
+            request = Request(  # noqa: S310 - fixed https:// sec.gov URLs
+                url,
+                headers={
+                    "User-Agent": declared_user_agent(),
+                    "Accept-Encoding": "identity",
+                },
+            )
             with urlopen(request, timeout=60) as response:  # noqa: S310 - fixed sec.gov URLs
                 payload = response.read()
             self._last_request = time.monotonic()
@@ -231,29 +269,45 @@ class EdgarCache:
         return target.read_bytes(), utc_iso(target.stat().st_mtime)
 
     def submissions(self, ticker: str, cik: str) -> dict[str, Any]:
-        payload, _ = self.fetch(f"https://data.sec.gov/submissions/CIK{cik}.json", f"{ticker}_sub.json")
+        payload, _ = self.fetch(
+            f"https://data.sec.gov/submissions/CIK{cik}.json",
+            f"{ticker}_sub.json",
+        )
         return json.loads(payload)
 
-    def company_facts(self, ticker: str, cik: str) -> tuple[dict[str, Any], str]:
+    def company_facts(
+        self, ticker: str, cik: str
+    ) -> tuple[dict[str, Any], str]:
         """Return ``(companyfacts, retrieved_at_utc)``. Numbers are parsed as exact decimals."""
         payload, retrieved = self.fetch(
-            f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json", f"{ticker}_facts.json"
+            f"https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json",
+            f"{ticker}_facts.json",
         )
         return json.loads(payload, parse_float=Decimal), retrieved
 
-    def primary_document(self, ticker: str, cik: str, accession: str, document: str) -> tuple[bytes, str, str]:
+    def primary_document(
+        self, ticker: str, cik: str, accession: str, document: str
+    ) -> tuple[bytes, str, str]:
         """Return ``(bytes, url, retrieved_at_utc)`` for a filing's primary document."""
         url = filing_document_url(cik, accession, document)
-        payload, retrieved = self.fetch(url, f"filings/{ticker}_{accession}.htm")
+        payload, retrieved = self.fetch(
+            url, f"filings/{ticker}_{accession}.htm"
+        )
         return payload, url, retrieved
 
-    def xbrl_instance(self, ticker: str, cik: str, accession: str, document: str) -> tuple[bytes, str, str]:
+    def xbrl_instance(
+        self, ticker: str, cik: str, accession: str, document: str
+    ) -> tuple[bytes, str, str]:
         """Return ``(bytes, url, retrieved_at_utc)`` for the XBRL instance EDGAR extracts from a filing.
 
         EDGAR names it after the primary document: ``name.htm`` becomes ``name_htm.xml``.
         """
-        url = filing_document_url(cik, accession, re.sub(r"\.htm$", "_htm.xml", document))
-        payload, retrieved = self.fetch(url, f"filings/{ticker}_{accession}_instance.xml")
+        url = filing_document_url(
+            cik, accession, re.sub(r"\.htm$", "_htm.xml", document)
+        )
+        payload, retrieved = self.fetch(
+            url, f"filings/{ticker}_{accession}_instance.xml"
+        )
         return payload, url, retrieved
 
 
@@ -267,13 +321,17 @@ def filing_index_url(cik: str, accession: str) -> str:
     return f"https://www.sec.gov/Archives/edgar/data/{int(cik)}/{accession.replace('-', '')}/{accession}-index.htm"
 
 
-def filing_record(submissions: dict[str, Any], accession: str) -> dict[str, str]:
+def filing_record(
+    submissions: dict[str, Any], accession: str
+) -> dict[str, str]:
     """Form, dates and primary document of one accession from the submissions index."""
     recent = submissions["filings"]["recent"]
     try:
         index = recent["accessionNumber"].index(accession)
     except ValueError as exc:
-        raise KeyError(f"Accession {accession} is not in the recent filings index.") from exc
+        raise KeyError(
+            f"Accession {accession} is not in the recent filings index."
+        ) from exc
     return {
         "form": recent["form"][index],
         "accession_number": accession,
@@ -312,12 +370,17 @@ def select_fact(
             and (
                 ("start" not in row)
                 if not annual_duration
-                else ("start" in row and 350 <= _days(row["start"], row["end"]) <= 380)
+                else (
+                    "start" in row
+                    and 350 <= _days(row["start"], row["end"]) <= 380
+                )
             )
         ]
         values = {str(row["val"]) for row in matches}
         if len(values) > 1:
-            raise ValueError(f"{tag}: accession {accession} reports {sorted(values)} for {period_end}.")
+            raise ValueError(
+                f"{tag}: accession {accession} reports {sorted(values)} for {period_end}."
+            )
         if matches:
             row = matches[0]
             return {
@@ -332,14 +395,27 @@ def select_fact(
     return None
 
 
-def prior_instant_end(company_facts: dict[str, Any], tag: str, unit: str, *, accession: str, period_end: str) -> str | None:
+def prior_instant_end(
+    company_facts: dict[str, Any],
+    tag: str,
+    unit: str,
+    *,
+    accession: str,
+    period_end: str,
+) -> str | None:
     """Latest balance-sheet date before ``period_end`` that the accession reports for a tag."""
-    rows = company_facts.get("facts", {}).get("us-gaap", {}).get(tag.removeprefix("us-gaap:"), {})
+    rows = (
+        company_facts.get("facts", {})
+        .get("us-gaap", {})
+        .get(tag.removeprefix("us-gaap:"), {})
+    )
     ends = sorted(
         {
             row["end"]
             for row in rows.get("units", {}).get(unit, [])
-            if row.get("accn") == accession and "start" not in row and row["end"] < period_end
+            if row.get("accn") == accession
+            and "start" not in row
+            and row["end"] < period_end
         }
     )
     return ends[-1] if ends else None
@@ -372,7 +448,9 @@ def _local(name: str) -> str:
     return name.rsplit("}", 1)[-1].rsplit(":", 1)[-1]
 
 
-def instance_to_company_facts(instance_xml: bytes, accession: str) -> dict[str, Any]:
+def instance_to_company_facts(
+    instance_xml: bytes, accession: str
+) -> dict[str, Any]:
     """Convert a filing's XBRL instance into the companyfacts shape that ``select_fact`` reads.
 
     Only entity-wide facts (contexts without a dimensional segment) in the us-gaap
@@ -380,7 +458,7 @@ def instance_to_company_facts(instance_xml: bytes, accession: str) -> dict[str, 
     """
     import xml.etree.ElementTree as ET
 
-    root = ET.fromstring(instance_xml)
+    root = ET.fromstring(instance_xml)  # noqa: S314 - SEC EDGAR XBRL instance XML
     contexts: dict[str, dict[str, str]] = {}
     for context in root.findall(f"{_XBRLI}context"):
         entity = context.find(f"{_XBRLI}entity")
@@ -393,18 +471,28 @@ def instance_to_company_facts(instance_xml: bytes, accession: str) -> dict[str, 
         if instant:
             contexts[context.get("id", "")] = {"end": instant.strip()}
         else:
-            start, end = period.findtext(f"{_XBRLI}startDate"), period.findtext(f"{_XBRLI}endDate")
+            start, end = (
+                period.findtext(f"{_XBRLI}startDate"),
+                period.findtext(f"{_XBRLI}endDate"),
+            )
             if start and end:
-                contexts[context.get("id", "")] = {"start": start.strip(), "end": end.strip()}
+                contexts[context.get("id", "")] = {
+                    "start": start.strip(),
+                    "end": end.strip(),
+                }
 
     units: dict[str, str] = {}
     for unit in root.findall(f"{_XBRLI}unit"):
         divide = unit.find(f"{_XBRLI}divide")
         if divide is not None:
-            measures = [_local(m.text or "") for m in divide.iter(f"{_XBRLI}measure")]
+            measures = [
+                _local(m.text or "") for m in divide.iter(f"{_XBRLI}measure")
+            ]
             units[unit.get("id", "")] = "/".join(measures)
         else:
-            units[unit.get("id", "")] = _local(unit.findtext(f"{_XBRLI}measure") or "")
+            units[unit.get("id", "")] = _local(
+                unit.findtext(f"{_XBRLI}measure") or ""
+            )
 
     fiscal_year: int | None = None
     us_gaap: dict[str, dict[str, Any]] = {}
@@ -415,16 +503,18 @@ def instance_to_company_facts(instance_xml: bytes, accession: str) -> dict[str, 
         text = (element.text or "").strip()
         if local == "DocumentFiscalYearFocus" and text.isdigit():
             fiscal_year = int(text)
-        context = contexts.get(element.get("contextRef", ""))
-        if "fasb.org/us-gaap" not in namespace or context is None or not text:
+        ctx = contexts.get(element.get("contextRef", ""))
+        if "fasb.org/us-gaap" not in namespace or ctx is None or not text:
             continue
         try:
             value = Decimal(text)
         except ArithmeticError:
             continue
         unit_name = units.get(element.get("unitRef", ""), "")
-        row = {**context, "val": value, "accn": accession}
-        us_gaap.setdefault(local, {"units": {}})["units"].setdefault(unit_name, []).append(row)
+        row: dict[str, Any] = {**ctx, "val": value, "accn": accession}
+        us_gaap.setdefault(local, {"units": {}})["units"].setdefault(
+            unit_name, []
+        ).append(row)
 
     for node in us_gaap.values():
         for rows in node["units"].values():

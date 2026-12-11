@@ -18,15 +18,15 @@ from an EDGAR cache::
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
+import re
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
-import hashlib
-import json
 from pathlib import Path
-import re
-import sys
 from typing import Any
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
@@ -35,7 +35,9 @@ if str(SKILL_ROOT) not in sys.path:
 
 from scripts import edgar_source, fsi_engine  # noqa: E402
 
-BUNDLE_PATH = SKILL_ROOT / "assets" / "sample_10k_book" / "reported_financials.json"
+BUNDLE_PATH = (
+    SKILL_ROOT / "assets" / "sample_10k_book" / "reported_financials.json"
+)
 DATASET_ID = "reported_financials_edgar_20261120"
 COMPANYFACTS_URL = "https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json"
 
@@ -114,10 +116,24 @@ LINE_ITEMS: tuple[LineItem, ...] = (
         "RevenueFromContractWithCustomerIncludingAssessedTax",
         "SalesRevenueNet",
     ),
-    _usd("cost_of_revenue", "Cost of revenue", DURATION, "CostOfRevenue", "CostOfGoodsAndServicesSold", "CostOfGoodsSold"),
+    _usd(
+        "cost_of_revenue",
+        "Cost of revenue",
+        DURATION,
+        "CostOfRevenue",
+        "CostOfGoodsAndServicesSold",
+        "CostOfGoodsSold",
+    ),
     _usd("gross_profit", "Gross profit", DURATION, "GrossProfit"),
-    _usd("research_and_development", "Research and development expense", DURATION, "ResearchAndDevelopmentExpense"),
-    _usd("operating_income", "Operating income", DURATION, "OperatingIncomeLoss"),
+    _usd(
+        "research_and_development",
+        "Research and development expense",
+        DURATION,
+        "ResearchAndDevelopmentExpense",
+    ),
+    _usd(
+        "operating_income", "Operating income", DURATION, "OperatingIncomeLoss"
+    ),
     _usd(
         "interest_expense",
         "Interest expense",
@@ -134,7 +150,9 @@ LINE_ITEMS: tuple[LineItem, ...] = (
         "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
         "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments",
     ),
-    _usd("income_tax", "Income tax expense", DURATION, "IncomeTaxExpenseBenefit"),
+    _usd(
+        "income_tax", "Income tax expense", DURATION, "IncomeTaxExpenseBenefit"
+    ),
     _usd(
         "net_income",
         "Net income",
@@ -149,7 +167,10 @@ LINE_ITEMS: tuple[LineItem, ...] = (
         DURATION,
         "USD/shares",
         USD_PER_SHARE,
-        ("EarningsPerShareDiluted", "IncomeLossFromContinuingOperationsPerDilutedShare"),
+        (
+            "EarningsPerShareDiluted",
+            "IncomeLossFromContinuingOperationsPerDilutedShare",
+        ),
     ),
     LineItem(
         "diluted_shares",
@@ -189,7 +210,12 @@ LINE_ITEMS: tuple[LineItem, ...] = (
         "PaymentsOfDividends",
         "PaymentsOfOrdinaryDividends",
     ),
-    _usd("share_repurchases", "Repurchases of common stock", DURATION, "PaymentsForRepurchaseOfCommonStock"),
+    _usd(
+        "share_repurchases",
+        "Repurchases of common stock",
+        DURATION,
+        "PaymentsForRepurchaseOfCommonStock",
+    ),
     _usd(
         "cash_and_equivalents",
         "Cash and cash equivalents",
@@ -223,8 +249,22 @@ _ANCHOR_KEYS = ("net_income", "revenue", "diluted_eps", "operating_cash_flow")
 
 _GROWTH = "({0} - prior-year {0}) / prior-year {0} x 100"
 COMPUTED_METRICS: tuple[Metric, ...] = (
-    Metric("revenue_change", "Change in revenue", USD_MILLIONS, "revenue - prior-year revenue", inputs=("revenue",), needs_prior=True),
-    Metric("revenue_growth_pct", "Revenue growth", PERCENT, _GROWTH.format("revenue"), inputs=("revenue",), needs_prior=True),
+    Metric(
+        "revenue_change",
+        "Change in revenue",
+        USD_MILLIONS,
+        "revenue - prior-year revenue",
+        inputs=("revenue",),
+        needs_prior=True,
+    ),
+    Metric(
+        "revenue_growth_pct",
+        "Revenue growth",
+        PERCENT,
+        _GROWTH.format("revenue"),
+        inputs=("revenue",),
+        needs_prior=True,
+    ),
     Metric(
         "operating_income_growth_pct",
         "Operating income growth",
@@ -233,13 +273,58 @@ COMPUTED_METRICS: tuple[Metric, ...] = (
         inputs=("operating_income",),
         needs_prior=True,
     ),
-    Metric("net_income_change", "Change in net income", USD_MILLIONS, "net_income - prior-year net_income", inputs=("net_income",), needs_prior=True),
-    Metric("net_income_growth_pct", "Net income growth", PERCENT, _GROWTH.format("net_income"), inputs=("net_income",), needs_prior=True),
-    Metric("diluted_eps_growth_pct", "Diluted EPS growth", PERCENT, _GROWTH.format("diluted_eps"), inputs=("diluted_eps",), needs_prior=True),
-    Metric("gross_margin_pct", "Gross margin", PERCENT, "gross_profit / revenue x 100", inputs=("gross_profit", "revenue")),
-    Metric("operating_margin_pct", "Operating margin", PERCENT, "operating_income / revenue x 100", inputs=("operating_income", "revenue")),
-    Metric("pretax_margin_pct", "Pre-tax margin", PERCENT, "pretax_income / revenue x 100", inputs=("pretax_income", "revenue")),
-    Metric("net_margin_pct", "Net margin", PERCENT, "net_income / revenue x 100", inputs=("net_income", "revenue")),
+    Metric(
+        "net_income_change",
+        "Change in net income",
+        USD_MILLIONS,
+        "net_income - prior-year net_income",
+        inputs=("net_income",),
+        needs_prior=True,
+    ),
+    Metric(
+        "net_income_growth_pct",
+        "Net income growth",
+        PERCENT,
+        _GROWTH.format("net_income"),
+        inputs=("net_income",),
+        needs_prior=True,
+    ),
+    Metric(
+        "diluted_eps_growth_pct",
+        "Diluted EPS growth",
+        PERCENT,
+        _GROWTH.format("diluted_eps"),
+        inputs=("diluted_eps",),
+        needs_prior=True,
+    ),
+    Metric(
+        "gross_margin_pct",
+        "Gross margin",
+        PERCENT,
+        "gross_profit / revenue x 100",
+        inputs=("gross_profit", "revenue"),
+    ),
+    Metric(
+        "operating_margin_pct",
+        "Operating margin",
+        PERCENT,
+        "operating_income / revenue x 100",
+        inputs=("operating_income", "revenue"),
+    ),
+    Metric(
+        "pretax_margin_pct",
+        "Pre-tax margin",
+        PERCENT,
+        "pretax_income / revenue x 100",
+        inputs=("pretax_income", "revenue"),
+    ),
+    Metric(
+        "net_margin_pct",
+        "Net margin",
+        PERCENT,
+        "net_income / revenue x 100",
+        inputs=("net_income", "revenue"),
+    ),
     Metric(
         "rd_pct_of_revenue",
         "R&D as a share of revenue",
@@ -247,7 +332,13 @@ COMPUTED_METRICS: tuple[Metric, ...] = (
         "research_and_development / revenue x 100",
         inputs=("research_and_development", "revenue"),
     ),
-    Metric("effective_tax_rate_pct", "Effective tax rate", PERCENT, "effective_tax_rate x 100", inputs=("effective_tax_rate",)),
+    Metric(
+        "effective_tax_rate_pct",
+        "Effective tax rate",
+        PERCENT,
+        "effective_tax_rate x 100",
+        inputs=("effective_tax_rate",),
+    ),
     Metric(
         "free_cash_flow",
         "Free cash flow",
@@ -263,8 +354,12 @@ COMPUTED_METRICS: tuple[Metric, ...] = (
         inputs=("operating_cash_flow", "capital_expenditure", "revenue"),
     ),
 )
-METRICS_BY_KEY: dict[str, Metric] = {metric.key: metric for metric in COMPUTED_METRICS}
-VALID_FIELDS: frozenset[str] = frozenset(ITEMS_BY_KEY) | frozenset(METRICS_BY_KEY)
+METRICS_BY_KEY: dict[str, Metric] = {
+    metric.key: metric for metric in COMPUTED_METRICS
+}
+VALID_FIELDS: frozenset[str] = frozenset(ITEMS_BY_KEY) | frozenset(
+    METRICS_BY_KEY
+)
 
 
 def validate_fields(fields: Iterable[str]) -> set[str]:
@@ -274,7 +369,9 @@ def validate_fields(fields: Iterable[str]) -> set[str]:
     for raw in fields:
         cleaned = str(raw).strip().lower()
         if not cleaned:
-            raise ValueError(f"Empty field name in fields. Valid fields: {', '.join(sorted(VALID_FIELDS))}.")
+            raise ValueError(
+                f"Empty field name in fields. Valid fields: {', '.join(sorted(VALID_FIELDS))}."
+            )
         if cleaned not in VALID_FIELDS:
             if cleaned not in unknown:
                 unknown.append(cleaned)
@@ -285,6 +382,8 @@ def validate_fields(fields: Iterable[str]) -> set[str]:
             f"Unknown field(s): {', '.join(unknown)}. Valid fields: {', '.join(sorted(VALID_FIELDS))}."
         )
     return selected
+
+
 # What a comparison row shows for each company's latest fiscal year: reported items, then computed ones.
 COMPARISON_ITEMS = ("revenue", "net_income", "diluted_eps", "long_term_debt")
 COMPARISON_METRICS = (
@@ -307,17 +406,28 @@ class RecordIntegrityError(ValueError):
 # --------------------------------------------------------------------------- reading company facts
 
 
-def _annual_rows(company_facts: dict[str, Any], tag: str, item: LineItem) -> list[dict[str, Any]]:
+def _annual_rows(
+    company_facts: dict[str, Any], tag: str, item: LineItem
+) -> list[dict[str, Any]]:
     """Rows of one tag that a Form 10-K reports for a full fiscal year or a balance-sheet date."""
     node = company_facts.get("facts", {}).get("us-gaap", {}).get(tag, {})
     rows: list[dict[str, Any]] = []
     for row in node.get("units", {}).get(item.xbrl_unit, []):
-        if not row.get("accn") or not row.get("end") or not str(row.get("form", "")).upper().startswith("10-K"):
+        if (
+            not row.get("accn")
+            or not row.get("end")
+            or not str(row.get("form", "")).upper().startswith("10-K")
+        ):
             continue
         if item.period == INSTANT:
             if "start" in row:
                 continue
-        elif "start" not in row or not ANNUAL_MIN_DAYS <= _days(row["start"], row["end"]) <= ANNUAL_MAX_DAYS:
+        elif (
+            "start" not in row
+            or not ANNUAL_MIN_DAYS
+            <= _days(row["start"], row["end"])
+            <= ANNUAL_MAX_DAYS
+        ):
             continue
         rows.append(row)
     return rows
@@ -335,7 +445,11 @@ def _fiscal_year_label(row: dict[str, Any]) -> int:
     """The filing's own fiscal-year number when it is plausible, else the year the period ends in."""
     end_year = int(row["end"][:4])
     declared = row.get("fy")
-    return declared if isinstance(declared, int) and abs(declared - end_year) <= 1 else end_year
+    return (
+        declared
+        if isinstance(declared, int) and abs(declared - end_year) <= 1
+        else end_year
+    )
 
 
 def fiscal_years(company_facts: dict[str, Any]) -> list[dict[str, Any]]:
@@ -361,18 +475,24 @@ def fiscal_years(company_facts: dict[str, Any]) -> list[dict[str, Any]]:
     years: dict[str, dict[str, Any]] = {}
     for row in latest_in_filing.values():
         end = row["end"]
-        if end not in years or _filing_order(row) < _filing_order(years[end]["row"]):
+        if end not in years or _filing_order(row) < _filing_order(
+            years[end]["row"]
+        ):
             years[end] = {"row": row, "fiscal_year": _fiscal_year_label(row)}
     while years:
         earliest = min(years)
         before = [
             end
             for end in first_report
-            if end < earliest and ANNUAL_MIN_DAYS <= _days(end, earliest) <= ANNUAL_MAX_DAYS
+            if end < earliest
+            and ANNUAL_MIN_DAYS <= _days(end, earliest) <= ANNUAL_MAX_DAYS
         ]
         if not before:
             break
-        years[max(before)] = {"row": first_report[max(before)], "fiscal_year": years[earliest]["fiscal_year"] - 1}
+        years[max(before)] = {
+            "row": first_report[max(before)],
+            "fiscal_year": years[earliest]["fiscal_year"] - 1,
+        }
     return [
         {
             "fiscal_year": years[end]["fiscal_year"],
@@ -395,18 +515,36 @@ def _scaled(item: LineItem, raw: Any) -> str:
     return text
 
 
-def _pick(company_facts: dict[str, Any], item: LineItem, tags: list[str], end: str) -> dict[str, Any] | None:
+def _pick(
+    company_facts: dict[str, Any], item: LineItem, tags: list[str], end: str
+) -> dict[str, Any] | None:
     """The value of the first tag that reports ``end``, as the most recent filing gives it.
 
     Returns None when no tag reports the period, or when the most recent filing gives two
     different values for it (the fact is then left out rather than guessed).
     """
     for tag in tags:
-        rows = sorted((row for row in _annual_rows(company_facts, tag, item) if row["end"] == end), key=_filing_order)
+        rows = sorted(
+            (
+                row
+                for row in _annual_rows(company_facts, tag, item)
+                if row["end"] == end
+            ),
+            key=_filing_order,
+        )
         if not rows:
             continue
         last = rows[-1]
-        if len({Decimal(str(row["val"])) for row in rows if row["accn"] == last["accn"]}) > 1:
+        if (
+            len(
+                {
+                    Decimal(str(row["val"]))
+                    for row in rows
+                    if row["accn"] == last["accn"]
+                }
+            )
+            > 1
+        ):
             return None
         picked = {
             "tag": f"us-gaap:{tag}",
@@ -424,8 +562,14 @@ def _pick(company_facts: dict[str, Any], item: LineItem, tags: list[str], end: s
 
 def record_sha256(record: dict[str, Any]) -> str:
     """SHA-256 of a record's fiscal years and values, recomputable from the record itself."""
-    payload = {"cik": record["cik"], "fiscal_years": record["fiscal_years"], "items": record["items"]}
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    payload = {
+        "cik": record["cik"],
+        "fiscal_years": record["fiscal_years"],
+        "items": record["items"],
+    }
+    canonical = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -447,7 +591,9 @@ def build_record(
     """
     years = fiscal_years(company_facts)[:keep_years]
     if not years:
-        raise NoAnnualFacts(f"{ticker}: SEC company facts hold no Form 10-K figures under US GAAP.")
+        raise NoAnnualFacts(
+            f"{ticker}: SEC company facts hold no Form 10-K figures under US GAAP."
+        )
     latest_end = years[0]["period_end"]
     items: dict[str, dict[str, Any]] = {}
     filings: dict[str, dict[str, str]] = {}
@@ -457,11 +603,16 @@ def build_record(
             (
                 tag
                 for tag in item.tags
-                if any(row["end"] == latest_end for row in _annual_rows(company_facts, tag, item))
+                if any(
+                    row["end"] == latest_end
+                    for row in _annual_rows(company_facts, tag, item)
+                )
             ),
             None,
         )
-        order = ([anchor] if anchor else []) + [tag for tag in item.tags if tag != anchor]
+        order = ([anchor] if anchor else []) + [
+            tag for tag in item.tags if tag != anchor
+        ]
         values: dict[str, dict[str, str]] = {}
         item_tag = ""
         for year in years:
@@ -469,8 +620,14 @@ def build_record(
             if picked is None:
                 continue
             item_tag = item_tag or picked["tag"]
-            filings[picked["accession_number"]] = {"form": picked["form"], "filed": picked["filed"]}
-            value = {"value": picked["value"], "accession_number": picked["accession_number"]}
+            filings[picked["accession_number"]] = {
+                "form": picked["form"],
+                "filed": picked["filed"],
+            }
+            value = {
+                "value": picked["value"],
+                "accession_number": picked["accession_number"],
+            }
             if picked["tag"] != item_tag:
                 value["tag"] = picked["tag"]
             if "restated_from" in picked:
@@ -487,7 +644,9 @@ def build_record(
         "source_posture": fsi_engine.POSTURE_AUTHORITATIVE,
         "retrieved_at_utc": retrieved_at_utc,
         "fiscal_years": years,
-        "filings": {accession: filings[accession] for accession in sorted(filings)},
+        "filings": {
+            accession: filings[accession] for accession in sorted(filings)
+        },
         "items": items,
     }
     record["facts_sha256"] = record_sha256(record)
@@ -495,7 +654,11 @@ def build_record(
 
 
 def merge_filing_facts(
-    company_facts: dict[str, Any], filing_facts: dict[str, Any], *, form: str, filed: str
+    company_facts: dict[str, Any],
+    filing_facts: dict[str, Any],
+    *,
+    form: str,
+    filed: str,
 ) -> dict[str, Any]:
     """Add one filing's facts to company facts that do not carry that filing yet.
 
@@ -506,16 +669,29 @@ def merge_filing_facts(
     us_gaap = merged.setdefault("facts", {}).setdefault("us-gaap", {})
     for tag, node in filing_facts.get("facts", {}).get("us-gaap", {}).items():
         for unit, rows in node.get("units", {}).items():
-            target = us_gaap.setdefault(tag, {"units": {}}).setdefault("units", {}).setdefault(unit, [])
-            target.extend({**row, "val": str(row["val"]), "form": form, "filed": filed} for row in rows)
+            target = (
+                us_gaap.setdefault(tag, {"units": {}})
+                .setdefault("units", {})
+                .setdefault(unit, [])
+            )
+            target.extend(
+                {**row, "val": str(row["val"]), "form": form, "filed": filed}
+                for row in rows
+            )
     return merged
 
 
 # --------------------------------------------------------------------------- views
 
 
-def _cell(record: dict[str, Any], key: str, end: str | None) -> dict[str, str] | None:
-    return (record["items"].get(key) or {}).get("values", {}).get(end) if end else None
+def _cell(
+    record: dict[str, Any], key: str, end: str | None
+) -> dict[str, str] | None:
+    return (
+        (record["items"].get(key) or {}).get("values", {}).get(end)
+        if end
+        else None
+    )
 
 
 def _value_tag(record: dict[str, Any], key: str, end: str | None) -> str | None:
@@ -523,7 +699,9 @@ def _value_tag(record: dict[str, Any], key: str, end: str | None) -> str | None:
     return (value.get("tag") or record["items"][key]["tag"]) if value else None
 
 
-def _number(record: dict[str, Any], key: str, end: str | None) -> Decimal | None:
+def _number(
+    record: dict[str, Any], key: str, end: str | None
+) -> Decimal | None:
     value = _cell(record, key, end)
     return Decimal(value["value"]) if value else None
 
@@ -546,7 +724,9 @@ MIXED_BASIS_REASON = "inputs come from different filings and one was restated, s
 GROWTH_RATE_LIMIT_PCT = Decimal("1000")
 
 
-def computed_metrics(record: dict[str, Any], end: str, prior_end: str | None) -> tuple[dict[str, str], dict[str, str]]:
+def computed_metrics(
+    record: dict[str, Any], end: str, prior_end: str | None
+) -> tuple[dict[str, str], dict[str, str]]:
     """Return ``(values, reasons)``: each metric in ``COMPUTED_METRICS`` is in exactly one of them.
 
     A metric is computed only from values that are on one basis (see ``_one_basis``) and,
@@ -555,7 +735,9 @@ def computed_metrics(record: dict[str, Any], end: str, prior_end: str | None) ->
     values: dict[str, str] = {}
     reasons: dict[str, str] = {}
 
-    def inputs(metric: str, *needs: tuple[str, str | None]) -> list[Decimal] | None:
+    def inputs(
+        metric: str, *needs: tuple[str, str | None]
+    ) -> list[Decimal] | None:
         cells: list[dict[str, str]] = []
         for key, at in needs:
             found = _cell(record, key, at)
@@ -563,10 +745,16 @@ def computed_metrics(record: dict[str, Any], end: str, prior_end: str | None) ->
                 if at is None:
                     reasons[metric] = "the record holds no prior fiscal year"
                 else:
-                    reasons[metric] = f"{'' if at == end else 'prior-year '}{key} is not tagged"
+                    reasons[metric] = (
+                        f"{'' if at == end else 'prior-year '}{key} is not tagged"
+                    )
                 return None
             cells.append(found)
-        if any(not _one_basis(a, b) for index, a in enumerate(cells) for b in cells[index + 1 :]):
+        if any(
+            not _one_basis(a, b)
+            for index, a in enumerate(cells)
+            for b in cells[index + 1 :]
+        ):
             reasons[metric] = MIXED_BASIS_REASON
             return None
         return [Decimal(found["value"]) for found in cells]
@@ -577,13 +765,19 @@ def computed_metrics(record: dict[str, Any], end: str, prior_end: str | None) ->
             return
         current, prior = numbers
         if _value_tag(record, key, end) != _value_tag(record, key, prior_end):
-            reasons[metric] = f"{key} is reported under different XBRL tags in the two years"
+            reasons[metric] = (
+                f"{key} is reported under different XBRL tags in the two years"
+            )
         elif not as_growth:
             values[metric] = edgar_source.decimal_text(current - prior)
         elif prior <= 0:
-            reasons[metric] = f"prior-year {key} is zero or negative, so a growth rate is not meaningful"
+            reasons[metric] = (
+                f"prior-year {key} is zero or negative, so a growth rate is not meaningful"
+            )
         elif current < 0:
-            reasons[metric] = f"{key} is negative after a positive prior year, so a growth rate is not meaningful"
+            reasons[metric] = (
+                f"{key} is negative after a positive prior year, so a growth rate is not meaningful"
+            )
         elif abs((current - prior) / prior * HUNDRED) > GROWTH_RATE_LIMIT_PCT:
             reasons[metric] = (
                 f"the change is more than ten times prior-year {key}, a base too small for a growth rate "
@@ -594,14 +788,20 @@ def computed_metrics(record: dict[str, Any], end: str, prior_end: str | None) ->
 
     def share_of_revenue(metric: str, *keys: str) -> None:
         """``keys[0]`` minus any further keys, as a percentage of revenue."""
-        numbers = inputs(metric, *((key, end) for key in keys), ("revenue", end))
+        numbers = inputs(
+            metric, *((key, end) for key in keys), ("revenue", end)
+        )
         if numbers is None:
             return
         revenue = numbers[-1]
         if revenue <= 0:
             reasons[metric] = "revenue is zero or negative"
         else:
-            values[metric] = fsi_engine.q2((numbers[0] - sum(numbers[1:-1], Decimal("0"))) / revenue * HUNDRED)
+            values[metric] = fsi_engine.q2(
+                (numbers[0] - sum(numbers[1:-1], Decimal("0")))
+                / revenue
+                * HUNDRED
+            )
 
     change("revenue_change", "revenue", as_growth=False)
     change("revenue_growth_pct", "revenue", as_growth=True)
@@ -619,20 +819,36 @@ def computed_metrics(record: dict[str, Any], end: str, prior_end: str | None) ->
     if tax_rate is not None:
         values["effective_tax_rate_pct"] = fsi_engine.q2(tax_rate[0] * HUNDRED)
 
-    cash_flow = inputs("free_cash_flow", ("operating_cash_flow", end), ("capital_expenditure", end))
+    cash_flow = inputs(
+        "free_cash_flow",
+        ("operating_cash_flow", end),
+        ("capital_expenditure", end),
+    )
     if cash_flow is not None:
-        values["free_cash_flow"] = edgar_source.decimal_text(cash_flow[0] - cash_flow[1])
-    share_of_revenue("free_cash_flow_margin_pct", "operating_cash_flow", "capital_expenditure")
+        values["free_cash_flow"] = edgar_source.decimal_text(
+            cash_flow[0] - cash_flow[1]
+        )
+    share_of_revenue(
+        "free_cash_flow_margin_pct",
+        "operating_cash_flow",
+        "capital_expenditure",
+    )
     return values, reasons
 
 
 _ACCESSION_RE = re.compile(r"^\d{10}-\d{2}-\d{6}$")
 
 
-def _filing_view(cik: str, accession: str, entry: dict[str, Any]) -> dict[str, Any]:
+def _filing_view(
+    cik: str, accession: str, entry: dict[str, Any]
+) -> dict[str, Any]:
     """Copy a filing entry and attach its SEC EDGAR archive index URL when CIK and accession are valid."""
     view = dict(entry)
-    if "url" not in view and str(cik).isdigit() and _ACCESSION_RE.match(accession):
+    if (
+        "url" not in view
+        and str(cik).isdigit()
+        and _ACCESSION_RE.match(accession)
+    ):
         view["url"] = edgar_source.filing_index_url(cik, accession)
     return view
 
@@ -652,25 +868,45 @@ def company_view(
     cited_item_keys: set[str] = set()
     for index, year in enumerate(all_years[:years]):
         end = year["period_end"]
-        prior_end = all_years[index + 1]["period_end"] if index + 1 < len(all_years) else None
+        prior_end = (
+            all_years[index + 1]["period_end"]
+            if index + 1 < len(all_years)
+            else None
+        )
         reported: dict[str, dict[str, str]] = {}
         for item in LINE_ITEMS:
             if selected is not None and item.key not in selected:
                 continue
-            value = (record["items"].get(item.key) or {}).get("values", {}).get(end)
+            value = (
+                (record["items"].get(item.key) or {}).get("values", {}).get(end)
+            )
             if value is not None:
                 reported[item.key] = dict(value)
                 cited.add(value["accession_number"])
                 cited_item_keys.add(item.key)
-        all_computed, all_not_computed = computed_metrics(record, end, prior_end)
+        all_computed, all_not_computed = computed_metrics(
+            record, end, prior_end
+        )
         if selected is None:
             computed = all_computed
             not_computed = all_not_computed
-            not_tagged = [item.key for item in LINE_ITEMS if item.key not in reported]
+            not_tagged = [
+                item.key for item in LINE_ITEMS if item.key not in reported
+            ]
         else:
-            computed = {key: val for key, val in all_computed.items() if key in selected}
-            not_computed = {key: reason for key, reason in all_not_computed.items() if key in selected}
-            not_tagged = [item.key for item in LINE_ITEMS if item.key in selected and item.key not in reported]
+            computed = {
+                key: val for key, val in all_computed.items() if key in selected
+            }
+            not_computed = {
+                key: reason
+                for key, reason in all_not_computed.items()
+                if key in selected
+            }
+            not_tagged = [
+                item.key
+                for item in LINE_ITEMS
+                if item.key in selected and item.key not in reported
+            ]
             # Preserve exact XBRL tags and Form 10-K filing provenance for successfully computed metrics.
             for metric_key in computed:
                 metric = METRICS_BY_KEY[metric_key]
@@ -697,7 +933,11 @@ def company_view(
     tags = (
         {key: entry["tag"] for key, entry in record["items"].items()}
         if selected is None
-        else {key: entry["tag"] for key, entry in record["items"].items() if key in cited_item_keys}
+        else {
+            key: entry["tag"]
+            for key, entry in record["items"].items()
+            if key in cited_item_keys
+        }
     )
     return {
         "ticker": record["ticker"],
@@ -711,19 +951,27 @@ def company_view(
         "facts_sha256": record["facts_sha256"],
         "tags": tags,
         "filings": {
-            accession: _filing_view(record["cik"], accession, record["filings"][accession])
+            accession: _filing_view(
+                record["cik"], accession, record["filings"][accession]
+            )
             for accession in sorted(cited)
         },
         "fiscal_years": shown,
     }
 
 
-def comparison_rows(views: list[dict[str, Any]], *, fields: set[str] | None = None) -> list[dict[str, Any]]:
+def comparison_rows(
+    views: list[dict[str, Any]], *, fields: set[str] | None = None
+) -> list[dict[str, Any]]:
     """One row per company for its latest fiscal year; a missing figure is None, never zero."""
     selected = validate_fields(fields) if fields else None
     if selected is not None:
-        item_keys = tuple(item.key for item in LINE_ITEMS if item.key in selected)
-        metric_keys = tuple(metric.key for metric in COMPUTED_METRICS if metric.key in selected)
+        item_keys = tuple(
+            item.key for item in LINE_ITEMS if item.key in selected
+        )
+        metric_keys = tuple(
+            metric.key for metric in COMPUTED_METRICS if metric.key in selected
+        )
     else:
         item_keys = COMPARISON_ITEMS
         metric_keys = COMPARISON_METRICS
@@ -744,7 +992,9 @@ def comparison_rows(views: list[dict[str, Any]], *, fields: set[str] | None = No
     return rows
 
 
-def legends(*, fields: set[str] | None = None) -> dict[str, dict[str, dict[str, str]]]:
+def legends(
+    *, fields: set[str] | None = None
+) -> dict[str, dict[str, dict[str, str]]]:
     """Labels and units of the line items, and labels, units and formulas of the computed metrics."""
     selected = validate_fields(fields) if fields else None
     return {
@@ -754,7 +1004,11 @@ def legends(*, fields: set[str] | None = None) -> dict[str, dict[str, dict[str, 
             if selected is None or item.key in selected
         },
         "computed_metrics": {
-            metric.key: {"label": metric.label, "unit": metric.unit, "formula": metric.formula}
+            metric.key: {
+                "label": metric.label,
+                "unit": metric.unit,
+                "formula": metric.formula,
+            }
             for metric in COMPUTED_METRICS
             if selected is None or metric.key in selected
         },
@@ -771,7 +1025,9 @@ def checked_record(record: dict[str, Any], where: str) -> dict[str, Any]:
         RecordIntegrityError: the stored ``facts_sha256`` is not the hash of the values.
     """
     if record.get("facts_sha256") != record_sha256(record):
-        raise RecordIntegrityError(f"{where}: the record does not match its facts_sha256.")
+        raise RecordIntegrityError(
+            f"{where}: the record does not match its facts_sha256."
+        )
     return record
 
 
@@ -790,13 +1046,17 @@ def bundled_record(
     """The bundled record of one ticker, hash-checked, or None when the ticker is not bundled."""
     source = bundle if bundle is not None else load_bundle(path)
     record = source["companies"].get(ticker)
-    return checked_record(record, f"bundled record {ticker}") if record else None
+    return (
+        checked_record(record, f"bundled record {ticker}") if record else None
+    )
 
 
 def bundle_summary(path: Path | None = None) -> dict[str, Any]:
     """What an evaluation run records about the bundled records: identity, hash and failed hash checks."""
     bundle = load_bundle(path)
-    canonical = json.dumps(bundle, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    canonical = json.dumps(
+        bundle, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
     return {
         "dataset_id": bundle["metadata"]["dataset_id"],
         "dataset_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
@@ -814,7 +1074,14 @@ def dumps_bundle(bundle: dict[str, Any]) -> str:
     """Serialise the bundle with one value per line, so a change to one figure is a one-line diff."""
     text = json.dumps(bundle, indent=1, ensure_ascii=False)
     # Objects that hold only scalars (a value, a filing, a fiscal year) go on one line.
-    return re.sub(r"\{\n\s+([^{}\[\]]+?)\n\s+\}", lambda match: "{" + re.sub(r"\n\s+", " ", match.group(1)) + "}", text) + "\n"
+    return (
+        re.sub(
+            r"\{\n\s+([^{}\[\]]+?)\n\s+\}",
+            lambda match: "{" + re.sub(r"\n\s+", " ", match.group(1)) + "}",
+            text,
+        )
+        + "\n"
+    )
 
 
 # --------------------------------------------------------------------------- building the bundle
@@ -824,7 +1091,9 @@ class BuildError(RuntimeError):
     """The bundle cannot be built from the given cache."""
 
 
-def _same_as_sample_book(ticker: str, record: dict[str, Any], company: dict[str, Any]) -> None:
+def _same_as_sample_book(
+    ticker: str, record: dict[str, Any], company: dict[str, Any]
+) -> None:
     """The figures the sample book already holds must be the ones this record reports."""
     end = company["filing"]["report_date"]
     if record["fiscal_years"][0]["period_end"] != end:
@@ -845,10 +1114,14 @@ def _same_as_sample_book(ticker: str, record: dict[str, Any], company: dict[str,
         book_src = company["xbrl_sources"].get(book_key)
         book_tag = book_src["tag"] if isinstance(book_src, dict) else None
         if mine != book_value or tag != book_tag:
-            raise BuildError(f"{ticker}.{key}: {mine} ({tag}) here, {book_value} ({book_tag}) in the sample book.")
+            raise BuildError(
+                f"{ticker}.{key}: {mine} ({tag}) here, {book_value} ({book_tag}) in the sample book."
+            )
 
 
-def build_bundle(cache: edgar_source.EdgarCache, sample_book: dict[str, Any]) -> dict[str, Any]:
+def build_bundle(
+    cache: edgar_source.EdgarCache, sample_book: dict[str, Any]
+) -> dict[str, Any]:
     """Build a record for every issuer of the sample book from cached (or fetched) SEC company facts."""
     companies: dict[str, dict[str, Any]] = {}
     retrieved: list[str] = []
@@ -856,13 +1129,20 @@ def build_bundle(cache: edgar_source.EdgarCache, sample_book: dict[str, Any]) ->
         filing = company["filing"]
         facts, facts_retrieved = cache.company_facts(ticker, company["cik"])
         source = "SEC EDGAR company facts API"
-        if not edgar_source.has_accession_facts(facts, filing["accession_number"]):
+        if not edgar_source.has_accession_facts(
+            facts, filing["accession_number"]
+        ):
             instance, instance_url, instance_retrieved = cache.xbrl_instance(
-                ticker, company["cik"], filing["accession_number"], filing["primary_document"]
+                ticker,
+                company["cik"],
+                filing["accession_number"],
+                filing["primary_document"],
             )
             facts = merge_filing_facts(
                 facts,
-                edgar_source.instance_to_company_facts(instance, filing["accession_number"]),
+                edgar_source.instance_to_company_facts(
+                    instance, filing["accession_number"]
+                ),
                 form=filing["form"],
                 filed=filing["filing_date"],
             )
@@ -909,11 +1189,27 @@ def without_retrieval_times(bundle: dict[str, Any]) -> dict[str, Any]:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Build the bundled reported-financials records from SEC EDGAR.")
-    parser.add_argument("--cache-dir", default=str(SKILL_ROOT / ".edgar_cache"), help="Directory for downloaded files")
-    parser.add_argument("--offline", action="store_true", help="Fail instead of fetching anything that is not cached")
-    parser.add_argument("--check", action="store_true", help="Compare the rebuilt records with the bundled file")
-    parser.add_argument("--output", default=str(BUNDLE_PATH), help="Where to write the records")
+    parser = argparse.ArgumentParser(
+        description="Build the bundled reported-financials records from SEC EDGAR."
+    )
+    parser.add_argument(
+        "--cache-dir",
+        default=str(SKILL_ROOT / ".edgar_cache"),
+        help="Directory for downloaded files",
+    )
+    parser.add_argument(
+        "--offline",
+        action="store_true",
+        help="Fail instead of fetching anything that is not cached",
+    )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Compare the rebuilt records with the bundled file",
+    )
+    parser.add_argument(
+        "--output", default=str(BUNDLE_PATH), help="Where to write the records"
+    )
     args = parser.parse_args()
 
     cache = edgar_source.EdgarCache(Path(args.cache_dir), offline=args.offline)
@@ -923,12 +1219,19 @@ def main() -> int:
         print(f"build failed: {exc}", file=sys.stderr)
         return 1
 
-    values = sum(len(entry["values"]) for record in bundle["companies"].values() for entry in record["items"].values())
+    values = sum(
+        len(entry["values"])
+        for record in bundle["companies"].values()
+        for entry in record["items"].values()
+    )
     summary = f"{len(bundle['companies'])} issuers, {values} values, {cache.network_requests} request(s) to sec.gov"
     if args.check:
         bundled = json.loads(Path(args.output).read_text(encoding="utf-8"))
         if without_retrieval_times(bundled) != without_retrieval_times(bundle):
-            print(f"check failed: {args.output} differs from a fresh build ({summary}).", file=sys.stderr)
+            print(
+                f"check failed: {args.output} differs from a fresh build ({summary}).",
+                file=sys.stderr,
+            )
             return 1
         print(f"check passed: {args.output} matches a fresh build ({summary}).")
         return 0

@@ -7,7 +7,11 @@ import json
 import os
 from typing import Any
 
-PROTECTED_BQ_TABLES: tuple[str, ...] = ("decision_ledger", "signoff_refusals", "eval_runs")
+PROTECTED_BQ_TABLES: tuple[str, ...] = (
+    "decision_ledger",
+    "signoff_refusals",
+    "eval_runs",
+)
 EPHEMERAL_BQ_TABLES: tuple[str, ...] = ("sp500_companies", "supply_chain_edges")
 
 
@@ -31,7 +35,8 @@ def build_cleanup_plan(
                 "signoff_refusals, eval_runs) or retention-protected audit buckets requires "
                 f"both --include-records AND --confirm-project={project_id!r}."
             ),
-            "protected_preserved": list(PROTECTED_BQ_TABLES) + ([audit_bucket] if audit_bucket else []),
+            "protected_preserved": list(PROTECTED_BQ_TABLES)
+            + ([audit_bucket] if audit_bucket else []),
             "actions": [],
         }
 
@@ -66,7 +71,9 @@ def build_cleanup_plan(
                 {
                     "resource_type": "bigquery_audit_table",
                     "target": f"{project_id}.{dataset_id}.{tbl}",
-                    "operation": "would_delete_with_override" if dry_run else "delete_with_override",
+                    "operation": "would_delete_with_override"
+                    if dry_run
+                    else "delete_with_override",
                 }
             )
         if audit_bucket:
@@ -74,11 +81,15 @@ def build_cleanup_plan(
                 {
                     "resource_type": "gcs_audit_bucket",
                     "target": f"gs://{audit_bucket}",
-                    "operation": "would_delete_with_override" if dry_run else "delete_with_override",
+                    "operation": "would_delete_with_override"
+                    if dry_run
+                    else "delete_with_override",
                 }
             )
     else:
-        preserved = [f"{project_id}.{dataset_id}.{t}" for t in PROTECTED_BQ_TABLES]
+        preserved = [
+            f"{project_id}.{dataset_id}.{t}" for t in PROTECTED_BQ_TABLES
+        ]
         if audit_bucket:
             preserved.append(f"gs://{audit_bucket}")
 
@@ -92,13 +103,27 @@ def build_cleanup_plan(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Safe teardown for Capital Markets Analyst GCP resources")
-    parser.add_argument("--project", default=os.environ.get("GOOGLE_CLOUD_PROJECT", "demo-gcp-project"))
-    parser.add_argument("--dataset", default=os.environ.get("FSI_BQ_DATASET", "fsi_capital_markets"))
-    parser.add_argument("--staging-bucket", default=os.environ.get("FSI_GCS_STAGING_BUCKET", ""))
-    parser.add_argument("--audit-bucket", default=os.environ.get("FSI_GCS_AUDIT_BUCKET", ""))
+    parser = argparse.ArgumentParser(
+        description="Safe teardown for Capital Markets Analyst GCP resources"
+    )
+    parser.add_argument(
+        "--project",
+        default=os.environ.get("GOOGLE_CLOUD_PROJECT", "demo-gcp-project"),
+    )
+    parser.add_argument(
+        "--dataset",
+        default=os.environ.get("FSI_BQ_DATASET", "fsi_capital_markets"),
+    )
+    parser.add_argument(
+        "--staging-bucket", default=os.environ.get("FSI_GCS_STAGING_BUCKET", "")
+    )
+    parser.add_argument(
+        "--audit-bucket", default=os.environ.get("FSI_GCS_AUDIT_BUCKET", "")
+    )
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--dry-run", dest="dry_run", action="store_true", default=True)
+    mode.add_argument(
+        "--dry-run", dest="dry_run", action="store_true", default=True
+    )
     mode.add_argument("--execute", dest="dry_run", action="store_false")
     parser.add_argument("--include-records", action="store_true", default=False)
     parser.add_argument("--confirm-project", default="")

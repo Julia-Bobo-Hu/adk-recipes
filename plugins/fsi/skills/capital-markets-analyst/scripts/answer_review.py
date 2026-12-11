@@ -18,17 +18,17 @@ caught and missed in the planted-error tests.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN, ROUND_HALF_UP
 import json
 import os
 import re
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from decimal import ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal, InvalidOperation
 from typing import Any, Protocol
 
 from scripts import llm_retry
 
-STATUS_PASS = "pass"
+STATUS_PASS = "pass"  # noqa: S105 - review verdict label, not a password
 STATUS_FAIL = "fail"
 STATUS_NOT_RUN = "not_run"
 
@@ -59,16 +59,16 @@ REVIEW_SYSTEM = (
     "earlier data-tool output or the user's question (standard math and scaling constants such as 0, 1, "
     "2, 100, 1000, and compounding period counts are exempt). If a tool was called with an unsupported "
     "or mistyped operand, report both that operand and any derived figure that depends on it under "
-    "\"problems\". Also report every other number in the answer that is unsupported or attached to the "
+    '"problems". Also report every other number in the answer that is unsupported or attached to the '
     "wrong thing. Do not report a number that is supported.\n\n"
-    "2. Statements. Under \"unsourced_statements\" report every statement of fact about a named company "
+    '2. Statements. Under "unsourced_statements" report every statement of fact about a named company '
     "that neither the tool outputs nor the question support: what its business is, an event, the reason "
     "for a change in its results, a plan, a risk it faces. Copy the statement from the answer word for "
     "word. Do not report a statement that the tool outputs or the question support, even when it is "
     "reworded. Do not report a company's name, ticker or sector, a statement about what the tools or the "
     "data cover, a warning or a note that a tool returned, or a general explanation of a method, an "
     "accounting term or how markets behave that is not about one named company.\n\n"
-    "Return verdict \"fail\" if you report at least one number under \"problems\", otherwise \"pass\". "
+    'Return verdict "fail" if you report at least one number under "problems", otherwise "pass". '
     "Statements do not change the verdict."
 )
 REVIEW_SCHEMA = {
@@ -79,7 +79,10 @@ REVIEW_SCHEMA = {
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": {"number": {"type": "string"}, "reason": {"type": "string"}},
+                "properties": {
+                    "number": {"type": "string"},
+                    "reason": {"type": "string"},
+                },
                 "required": ["number", "reason"],
             },
         },
@@ -87,7 +90,10 @@ REVIEW_SCHEMA = {
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": {"statement": {"type": "string"}, "reason": {"type": "string"}},
+                "properties": {
+                    "statement": {"type": "string"},
+                    "reason": {"type": "string"},
+                },
                 "required": ["statement", "reason"],
             },
         },
@@ -102,7 +108,9 @@ _ON = ("1", "true", "yes", "on")
 # Precompiled regexes for deterministic Rule 1 prose-math detection.
 _URL_RE = re.compile(r"https?://[^\s\)\]>]+", re.IGNORECASE)
 _ACCESSION_RE = re.compile(r"\b\d{8,10}-\d{2}-\d{6}\b|\b\d{18}\b")
-_ISO_TIMESTAMP_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)?\b")
+_ISO_TIMESTAMP_RE = re.compile(
+    r"\b\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?)?\b"
+)
 _WRITTEN_DATE_RE = re.compile(
     r"\b(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|"
     r"Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)"
@@ -113,18 +121,29 @@ _WRITTEN_DATE_RE = re.compile(
     re.IGNORECASE,
 )
 _CIK_RE = re.compile(r"\bCIK\s*[:#]?\s*\d{4,10}\b|\b0\d{9}\b", re.IGNORECASE)
-_HEX_HASH_RE = re.compile(r"\b(?=[0-9a-fA-F]{12,64}\b)(?=.*[a-fA-F])(?=.*\d)[0-9a-fA-F]+\b")
-_FY_RANGE_RE = re.compile(r"\bFY\s*\d{2,4}(?:\s*[-–/]\s*(?:FY)?\d{2,4})?\b", re.IGNORECASE)
+_HEX_HASH_RE = re.compile(
+    r"\b(?=[0-9a-fA-F]{12,64}\b)(?=.*[a-fA-F])(?=.*\d)[0-9a-fA-F]+\b"
+)
+_FY_RANGE_RE = re.compile(
+    r"\bFY\s*\d{2,4}(?:\s*[-\u2013/]\s*(?:FY)?\d{2,4})?\b", re.IGNORECASE
+)
 _QUARTER_RE = re.compile(r"\bQ[1-4](?:\s*(?:FY)?\d{2,4})?\b", re.IGNORECASE)
-_FORM_RE = re.compile(r"\b(?:Form\s+)?(?:10-K(?:/A)?|10-KT|10-Q(?:/A)?|8-K(?:/A)?|20-F|S-[13]|DEF\s*14A)\b", re.IGNORECASE)
+_FORM_RE = re.compile(
+    r"\b(?:Form\s+)?(?:10-K(?:/A)?|10-KT|10-Q(?:/A)?|8-K(?:/A)?|20-F|S-[13]|DEF\s*14A)\b",
+    re.IGNORECASE,
+)
 _LABEL_NUM_RE = re.compile(
     r"\b(?:Item|Rule|Note|ASC|ASU|Part|Section|Exhibit|Table|Tier|Hop|Order|Step|Case)\s+\d+[A-Za-z]?(?:-\d+)?\b",
     re.IGNORECASE,
 )
-_INDEX_NAME_RE = re.compile(r"\b(?:S&P\s*500|Fortune\s*500|Russell\s*\d{3,4}|G20)\b", re.IGNORECASE)
+_INDEX_NAME_RE = re.compile(
+    r"\b(?:S&P\s*500|Fortune\s*500|Russell\s*\d{3,4}|G20)\b", re.IGNORECASE
+)
 _ORDINAL_RE = re.compile(r"\b\d+(?:st|nd|rd|th)\b", re.IGNORECASE)
 _LIST_MARKER_RE = re.compile(r"^\s*\d+\.\s+", re.MULTILINE)
-_IDENT_WITH_DIGIT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_-]*\d+[A-Za-z0-9_-]*\b")
+_IDENT_WITH_DIGIT_RE = re.compile(
+    r"\b[A-Za-z_][A-Za-z0-9_-]*\d+[A-Za-z0-9_-]*\b"
+)
 _MASK_RE = re.compile(
     "|".join(
         [
@@ -208,7 +227,9 @@ _METADATA_KEYS = frozenset(
         "fiscal_year",
     }
 )
-_ZERO_WORD_RE = re.compile(r"\b(?:unchanged|zero|flat|no\s+change)\b", re.IGNORECASE)
+_ZERO_WORD_RE = re.compile(
+    r"\b(?:unchanged|zero|flat|no\s+change)\b", re.IGNORECASE
+)
 _DOWN_WORD_RE = re.compile(
     r"\b(?:cut|cuts|fall|falls|fell|drop|drops|dropped|decline|declines|declined|decrease|decreases|decreased|lower|down|negative)\b",
     re.IGNORECASE,
@@ -291,7 +312,9 @@ def _mask_non_numeric_spans(text: str) -> str:
     return _MASK_RE.sub(" ", text)
 
 
-def _extract_prose_tokens(text: str, *, apply_prose_exclusions: bool) -> list[_ParsedToken]:
+def _extract_prose_tokens(
+    text: str, *, apply_prose_exclusions: bool
+) -> list[_ParsedToken]:
     masked = _mask_non_numeric_spans(_plain(text))
     tokens: list[_ParsedToken] = []
     for match in _PROSE_TOKEN_RE.finditer(masked):
@@ -309,7 +332,12 @@ def _extract_prose_tokens(text: str, *, apply_prose_exclusions: bool) -> list[_P
         else:
             num_str = match.group("num").replace(",", "")
             frac_str = match.group("frac") or ""
-            sign_raw = match.group("sign_pre") or match.group("sign_mid") or match.group("sign_bare") or ""
+            sign_raw = (
+                match.group("sign_pre")
+                or match.group("sign_mid")
+                or match.group("sign_bare")
+                or ""
+            )
             explicit_negative = sign_raw == "-"
             explicit_positive = sign_raw == "+"
             is_currency = bool(match.group("curr_pre"))
@@ -350,7 +378,11 @@ def _extract_prose_tokens(text: str, *, apply_prose_exclusions: bool) -> list[_P
 
         if apply_prose_exclusions and kind == "plain" and decimals == 0:
             # Exclude standalone calendar years (2000-2035) and small bare integers (0-30).
-            if not explicit_negative and not explicit_positive and (0 <= magnitude <= 30 or 2000 <= magnitude <= 2035):
+            if (
+                not explicit_negative
+                and not explicit_positive
+                and (0 <= magnitude <= 30 or 2000 <= magnitude <= 2035)
+            ):
                 continue
         tokens.append(
             _ParsedToken(
@@ -387,7 +419,9 @@ def _harvest_free_text(
             if has_down_word and tok.kind in ("bps", "pct") and tok.value > 0:
                 grounded_scalars.add(-tok.value)
                 verbatim_scaled.add((-tok.value, tok.kind, tok.scale_label))
-        elif tok.kind in ("currency_scaled", "scaled") and tok.scale_label == "M":
+        elif (
+            tok.kind in ("currency_scaled", "scaled") and tok.scale_label == "M"
+        ):
             # Amounts already stated in millions match USD-millions structured scale directly.
             grounded_scalars.add(tok.value)
 
@@ -439,7 +473,14 @@ def _harvest_object(
             _harvest_object(item, grounded_scalars, verbatim_scaled)
 
 
-def _matches_quantized(candidate: Decimal, target: Decimal, quant: Decimal, *, require_sign: bool, want_positive: bool) -> bool:
+def _matches_quantized(
+    candidate: Decimal,
+    target: Decimal,
+    quant: Decimal,
+    *,
+    require_sign: bool,
+    want_positive: bool,
+) -> bool:
     if require_sign:
         comp = candidate
     elif want_positive:
@@ -476,11 +517,12 @@ def _token_is_grounded(
         elif want_pos:
             if target >= 0 and target in grounded_scalars:
                 return True
-        else:
-            if target in grounded_abs:
-                return True
+        elif target in grounded_abs:
+            return True
     elif tok.kind in ("currency_scaled", "scaled") and tok.scale_label == "M":
-        if (require_sign and target in grounded_scalars) or (not require_sign and not want_pos and target in grounded_abs):
+        if (require_sign and target in grounded_scalars) or (
+            not require_sign and not want_pos and target in grounded_abs
+        ):
             return True
     if (target, tok.kind, tok.scale_label) in verbatim_scaled:
         return True
@@ -491,14 +533,27 @@ def _token_is_grounded(
     for v_val, v_kind, v_scale in verbatim_scaled:
         same_unit = (tok.scale_label == v_scale) and (
             tok.kind == v_kind
-            or (tok.kind in ("currency_scaled", "scaled") and v_kind in ("currency_scaled", "scaled"))
-            or (tok.kind in ("plain", "currency", "x") and v_kind in ("plain", "currency", "x"))
+            or (
+                tok.kind in ("currency_scaled", "scaled")
+                and v_kind in ("currency_scaled", "scaled")
+            )
+            or (
+                tok.kind in ("plain", "currency", "x")
+                and v_kind in ("plain", "currency", "x")
+            )
         )
-        if same_unit and _matches_quantized(v_val, target, quant, require_sign=require_sign, want_positive=want_pos):
+        if same_unit and _matches_quantized(
+            v_val,
+            target,
+            quant,
+            require_sign=require_sign,
+            want_positive=want_pos,
+        ):
             return True
 
     # Unit-scale-aware matching against structured tool scalars (convert grounded g into prose unit before quantizing).
     for g in grounded_scalars:
+        candidates: tuple[Decimal, ...]
         if tok.kind in ("plain", "x"):
             candidates = (g,)
         elif tok.kind == "pct":
@@ -507,12 +562,21 @@ def _token_is_grounded(
             candidates = (g, g * _TEN_THOUSAND)
         elif tok.kind == "currency":
             candidates = (g, g * _ONE_MILLION)
-        elif tok.kind in ("currency_scaled", "scaled") and tok.scale_mult is not None:
+        elif (
+            tok.kind in ("currency_scaled", "scaled")
+            and tok.scale_mult is not None
+        ):
             candidates = (g * _ONE_MILLION / tok.scale_mult, g / tok.scale_mult)
         else:
             candidates = (g,)
         for cand in candidates:
-            if _matches_quantized(cand, target, quant, require_sign=require_sign, want_positive=want_pos):
+            if _matches_quantized(
+                cand,
+                target,
+                quant,
+                require_sign=require_sign,
+                want_positive=want_pos,
+            ):
                 return True
     return False
 
@@ -533,7 +597,9 @@ def detect_ungrounded_prose_numbers(
     verbatim_scaled: set[tuple[Decimal, str, str]] = set()
 
     if question:
-        _harvest_free_text(question, grounded_scalars, verbatim_scaled, is_question=True)
+        _harvest_free_text(
+            question, grounded_scalars, verbatim_scaled, is_question=True
+        )
     for entry in tool_results:
         if not isinstance(entry, Mapping):
             continue
@@ -546,7 +612,9 @@ def detect_ungrounded_prose_numbers(
     flagged: list[str] = []
     seen: set[str] = set()
     for tok in _extract_prose_tokens(answer, apply_prose_exclusions=True):
-        if _token_is_grounded(tok, grounded_scalars, grounded_abs, verbatim_scaled):
+        if _token_is_grounded(
+            tok, grounded_scalars, grounded_abs, verbatim_scaled
+        ):
             continue
         if tok.raw not in seen:
             seen.add(tok.raw)
@@ -569,11 +637,20 @@ def _unwrapped(args: dict[str, Any]) -> dict[str, Any]:
 
 
 def review_request(
-    question: str, tool_calls: list[dict[str, Any]], tool_results: list[dict[str, Any]], answer: str
+    question: str,
+    tool_calls: list[dict[str, Any]],
+    tool_results: list[dict[str, Any]],
+    answer: str,
 ) -> str:
     """The text the reviewer reads: question, tool calls, full tool outputs, answer."""
-    calls = [{"tool": call["name"], "args": _unwrapped(call.get("args") or {})} for call in tool_calls]
-    results = [{"tool": result["name"], "result": result.get("response")} for result in tool_results]
+    calls = [
+        {"tool": call["name"], "args": _unwrapped(call.get("args") or {})}
+        for call in tool_calls
+    ]
+    results = [
+        {"tool": result["name"], "result": result.get("response")}
+        for result in tool_results
+    ]
     return (
         f"QUESTION:\n{question}\n\n"
         f"TOOL CALLS:\n{json.dumps(calls, ensure_ascii=False, default=str)}\n\n"
@@ -592,7 +669,11 @@ class GeminiAnswerReviewer:
         *,
         timeout_s: float = 30.0,
     ) -> None:
-        self.model_name = model or os.environ.get(REVIEWER_MODEL_ENV, "").strip() or DEFAULT_REVIEWER_MODEL
+        self.model_name = (
+            model
+            or os.environ.get(REVIEWER_MODEL_ENV, "").strip()
+            or DEFAULT_REVIEWER_MODEL
+        )
         self._client = client
         self.timeout_s = float(timeout_s)
 
@@ -641,7 +722,10 @@ class GeminiAnswerReviewer:
                 max_timeout_attempts=2,
                 max_total_sleep_s=3.0,
                 stats=stats,
-                logger_context={"caller": "answer_reviewer", "model": self.model_name},
+                logger_context={
+                    "caller": "answer_reviewer",
+                    "model": self.model_name,
+                },
             )
             usage_meta = getattr(result, "usage_metadata", None)
             usage: dict[str, int | None] = {}
@@ -656,16 +740,23 @@ class GeminiAnswerReviewer:
             parsed = json.loads(result.text or "")
             verdict = parsed["verdict"]
             problems = tuple(
-                {"number": str(problem["number"]), "reason": str(problem["reason"])} for problem in parsed["problems"]
+                {
+                    "number": str(problem["number"]),
+                    "reason": str(problem["reason"]),
+                }
+                for problem in parsed["problems"]
             )
             # A reply without the statements list did not review the statements, so it is not read as a review.
             unsourced = tuple(
-                {"statement": str(item["statement"]), "reason": str(item["reason"])}
+                {
+                    "statement": str(item["statement"]),
+                    "reason": str(item["reason"]),
+                }
                 for item in parsed["unsourced_statements"]
             )
             if verdict not in (STATUS_PASS, STATUS_FAIL):
                 raise ValueError(f"unknown verdict {verdict!r}")
-        except Exception as exc:  # noqa: BLE001 - a reviewer failure is not evidence about the answer
+        except Exception as exc:
             return Review(
                 STATUS_NOT_RUN,
                 self.model_name,
@@ -673,8 +764,17 @@ class GeminiAnswerReviewer:
                 retry_count=stats.retries,
             )
         # A listed problem always fails the review, whatever verdict came with it.
-        status = STATUS_FAIL if problems or verdict == STATUS_FAIL else STATUS_PASS
-        return Review(status, self.model_name, problems, unsourced=unsourced, usage=usage, retry_count=stats.retries)
+        status = (
+            STATUS_FAIL if problems or verdict == STATUS_FAIL else STATUS_PASS
+        )
+        return Review(
+            status,
+            self.model_name,
+            problems,
+            unsourced=unsourced,
+            usage=usage,
+            retry_count=stats.retries,
+        )
 
 
 def _unsourced_lines(review: Review) -> list[str]:
@@ -708,7 +808,9 @@ def format_review(review: Review) -> str:
         )
         if not statements:
             return f"{figures}, and no statement about a company was found without a source in it. {caveat}"
-        return "\n".join([f"{figures}. {statements[0]}", *statements[1:], "", caveat])
+        return "\n".join(
+            [f"{figures}. {statements[0]}", *statements[1:], "", caveat]
+        )
     lines = [
         f"**{REVIEW_HEADING} ({review.model}):** {len(review.problems) or 'some'} figure(s) in the answer "
         "above could not be matched to the tool output. Check them before use."
@@ -727,9 +829,13 @@ def is_review_note(text: str) -> bool:
     return text.lstrip().startswith(f"**{REVIEW_HEADING}")
 
 
-def turn_from_events(events: list[Any], invocation_id: str, user_content: Any) -> dict[str, Any]:
+def turn_from_events(
+    events: list[Any], invocation_id: str, user_content: Any
+) -> dict[str, Any]:
     """Collect one turn from ADK session events: the question, tool calls, tool results and the answer."""
-    question = "".join(part.text or "" for part in (getattr(user_content, "parts", None) or []))
+    question = "".join(
+        part.text or "" for part in (getattr(user_content, "parts", None) or [])
+    )
     tool_calls: list[dict[str, Any]] = []
     tool_results: list[dict[str, Any]] = []
     answer = ""
@@ -737,15 +843,28 @@ def turn_from_events(events: list[Any], invocation_id: str, user_content: Any) -
         if event.invocation_id != invocation_id or event.author == "user":
             continue
         for call in event.get_function_calls():
-            tool_calls.append({"name": call.name, "args": dict(call.args or {})})
+            tool_calls.append(
+                {"name": call.name, "args": dict(call.args or {})}
+            )
         for result in event.get_function_responses():
-            tool_results.append({"name": result.name, "response": dict(result.response or {})})
+            tool_results.append(
+                {"name": result.name, "response": dict(result.response or {})}
+            )
         if event.partial or not event.content or not event.content.parts:
             continue
-        text = "".join(part.text or "" for part in event.content.parts if not getattr(part, "thought", False))
+        text = "".join(
+            part.text or ""
+            for part in event.content.parts
+            if not getattr(part, "thought", False)
+        )
         if text.strip() and not is_review_note(text):
             answer = text
-    return {"question": question, "tool_calls": tool_calls, "tool_results": tool_results, "answer": answer}
+    return {
+        "question": question,
+        "tool_calls": tool_calls,
+        "tool_results": tool_results,
+        "answer": answer,
+    }
 
 
 def make_review_callback(
@@ -763,19 +882,37 @@ def make_review_callback(
         if not always and not review_enabled():
             return None
         invocation = context.get_invocation_context()
-        turn = turn_from_events(invocation.session.events, invocation.invocation_id, invocation.user_content)
+        turn = turn_from_events(
+            invocation.session.events,
+            invocation.invocation_id,
+            invocation.user_content,
+        )
         # Without a tool result there is nothing to compare the answer with (a refusal, a clarification).
         if not turn["tool_results"] or not turn["answer"].strip():
             return None
-        if state["reviewer"] is None:
-            state["reviewer"] = GeminiAnswerReviewer()
+        active_reviewer = state["reviewer"]
+        if active_reviewer is None:
+            active_reviewer = GeminiAnswerReviewer()
+            state["reviewer"] = active_reviewer
         try:
-            review = await asyncio.to_thread(state["reviewer"].review, **turn)
-        except Exception as exc:  # noqa: BLE001 - the answer stands; the note says the review did not run
-            model = str(getattr(state["reviewer"], "model_name", "reviewer"))
-            review = Review(STATUS_NOT_RUN, model, detail=f"{type(exc).__name__}: {exc}"[:300])
+            review = await asyncio.to_thread(
+                active_reviewer.review,
+                question=turn["question"],
+                tool_calls=turn["tool_calls"],
+                tool_results=turn["tool_results"],
+                answer=turn["answer"],
+            )
+        except Exception as exc:
+            model = str(getattr(active_reviewer, "model_name", "reviewer"))
+            review = Review(
+                STATUS_NOT_RUN,
+                model,
+                detail=f"{type(exc).__name__}: {exc}"[:300],
+            )
         from google.genai import types
 
-        return types.Content(role="model", parts=[types.Part(text=format_review(review))])
+        return types.Content(
+            role="model", parts=[types.Part(text=format_review(review))]
+        )
 
     return review_after_answer

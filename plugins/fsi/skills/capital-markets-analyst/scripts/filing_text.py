@@ -21,16 +21,16 @@ Nothing here is part of the bundled data or of the evaluation, which runs with l
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
-from datetime import datetime, timezone
-from html.parser import HTMLParser
 import json
 import os
-from pathlib import Path
 import re
 import sys
 import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
 
@@ -38,7 +38,12 @@ SKILL_ROOT = Path(__file__).resolve().parent.parent
 if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
-from scripts import edgar_source, fsi_engine, reported_financials, sec_lookup  # noqa: E402
+from scripts import (  # noqa: E402
+    edgar_source,
+    fsi_engine,
+    reported_financials,
+    sec_lookup,
+)
 
 FILING_STORE_ENV = "FSI_FILING_STORE_DIR"
 SUBMISSIONS_URL = "https://data.sec.gov/submissions/CIK{cik}.json"
@@ -141,7 +146,24 @@ TOC_MIN_ITEMS = 6
 _TIME_FORMAT = "%Y-%m-%dT%H:%M:%SZ"
 _SKIP_TAGS = frozenset({"script", "style", "ix:header"})
 _LINE_TAGS = frozenset(
-    {"p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5", "h6", "hr", "section", "article", "title"}
+    {
+        "p",
+        "div",
+        "br",
+        "li",
+        "ul",
+        "ol",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "hr",
+        "section",
+        "article",
+        "title",
+    }
 )
 _CELL_TAGS = frozenset({"td", "th"})
 _ZERO_WIDTH = dict.fromkeys(map(ord, "\u200b\u200c\u200d\ufeff\u00ad"))
@@ -165,7 +187,12 @@ class Section:
     end: int
 
     def as_dict(self) -> dict[str, Any]:
-        return {"item": self.item, "heading": self.heading, "start_offset": self.start, "end_offset": self.end}
+        return {
+            "item": self.item,
+            "heading": self.heading,
+            "start_offset": self.start,
+            "end_offset": self.end,
+        }
 
 
 def _unavailable(reason: str, message: str) -> sec_lookup.LookupUnavailable:
@@ -175,7 +202,11 @@ def _unavailable(reason: str, message: str) -> sec_lookup.LookupUnavailable:
 def store_dir() -> Path:
     """Directory that keeps fetched filing documents."""
     configured = os.environ.get(FILING_STORE_ENV, "").strip()
-    return Path(configured) if configured else SKILL_ROOT / "_output" / "filing_store"
+    return (
+        Path(configured)
+        if configured
+        else SKILL_ROOT / "_output" / "filing_store"
+    )
 
 
 def _company_dir(symbol: str) -> Path:
@@ -187,7 +218,9 @@ def _iso(moment: datetime) -> str:
 
 
 def _age_hours(retrieved_at_utc: str, now: datetime) -> float:
-    retrieved = datetime.strptime(retrieved_at_utc, _TIME_FORMAT).replace(tzinfo=timezone.utc)
+    retrieved = datetime.strptime(retrieved_at_utc, _TIME_FORMAT).replace(
+        tzinfo=UTC
+    )
     return (now - retrieved).total_seconds() / 3600.0
 
 
@@ -201,13 +234,20 @@ def _read_json(path: Path) -> Any | None:
 def _write_bytes(path: Path, payload: bytes) -> None:
     """Write through a temporary file, so a reader never sees half a file."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+    temporary = path.with_name(
+        f".{path.name}.{os.getpid()}.{threading.get_ident()}.tmp"
+    )
     temporary.write_bytes(payload)
     os.replace(temporary, path)
 
 
 def _write_json(path: Path, payload: Any) -> None:
-    _write_bytes(path, (json.dumps(payload, indent=1, ensure_ascii=False) + "\n").encode("utf-8"))
+    _write_bytes(
+        path,
+        (json.dumps(payload, indent=1, ensure_ascii=False) + "\n").encode(
+            "utf-8"
+        ),
+    )
 
 
 def _get(fetch: Fetch, url: str, what: str) -> bytes:
@@ -218,10 +258,18 @@ def _get(fetch: Fetch, url: str, what: str) -> bytes:
         raise _unavailable(sec_lookup.REASON_NO_CONTACT, str(exc)) from exc
     except HTTPError as exc:
         if exc.code == 404:
-            raise _unavailable(REASON_NOT_ON_EDGAR, f"SEC EDGAR has no {what}.") from exc
-        raise _unavailable(sec_lookup.REASON_SEC_UNAVAILABLE, f"SEC EDGAR answered HTTP {exc.code} for {what}.") from exc
+            raise _unavailable(
+                REASON_NOT_ON_EDGAR, f"SEC EDGAR has no {what}."
+            ) from exc
+        raise _unavailable(
+            sec_lookup.REASON_SEC_UNAVAILABLE,
+            f"SEC EDGAR answered HTTP {exc.code} for {what}.",
+        ) from exc
     except (URLError, OSError) as exc:
-        raise _unavailable(sec_lookup.REASON_SEC_UNAVAILABLE, f"SEC EDGAR could not be reached for {what}: {exc}") from exc
+        raise _unavailable(
+            sec_lookup.REASON_SEC_UNAVAILABLE,
+            f"SEC EDGAR could not be reached for {what}: {exc}",
+        ) from exc
 
 
 def _live_off(symbol: str, what: str) -> sec_lookup.LookupUnavailable:
@@ -256,7 +304,9 @@ class _ReadingParser(HTMLParser):
             self._tables[-1] = False
             self._parts.append("\n" if self._outermost() else " ")
 
-    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+    def handle_starttag(
+        self, tag: str, attrs: list[tuple[str, str | None]]
+    ) -> None:
         if tag in _SKIP_TAGS:
             self._skip_depth += 1
             return
@@ -282,7 +332,9 @@ class _ReadingParser(HTMLParser):
         if self._skip_depth:
             return
         if tag in _CELL_TAGS:
-            self._parts.append(_CELL_MARK if self._outermost() and self._in_row() else " ")
+            self._parts.append(
+                _CELL_MARK if self._outermost() and self._in_row() else " "
+            )
         elif tag == "tr":
             self._close_row()
         elif tag == "table":
@@ -301,8 +353,14 @@ class _ReadingParser(HTMLParser):
         lines: list[str] = []
         for raw in "".join(self._parts).translate(_ZERO_WIDTH).split("\n"):
             if _CELL_MARK in raw:
-                cells = [" ".join(cell.split()) for cell in raw.split(_CELL_MARK)]
-                line = edgar_source.row_text(edgar_source.merge_split_cells([cell for cell in cells if cell]))
+                cells = [
+                    " ".join(cell.split()) for cell in raw.split(_CELL_MARK)
+                ]
+                line = edgar_source.row_text(
+                    edgar_source.merge_split_cells(
+                        [cell for cell in cells if cell]
+                    )
+                )
             else:
                 line = " ".join(raw.split())
             if line:
@@ -373,9 +431,15 @@ def find_sections(text: str) -> list[Section]:
     for line in text.split("\n"):
         if len(line) <= MAX_HEADING_CHARS:
             match = _ITEM_HEADING_RE.match(line)
-            rest = line[match.end() :].lstrip(" .:|\u2014\u2013-") if match is not None else ""
+            rest = (
+                line[match.end() :].lstrip(" .:|\u2014\u2013-")
+                if match is not None
+                else ""
+            )
             if match is not None and not rest[:1].islower():
-                headings.append((offset, f"{match[1]}{(match[2] or '').upper()}", line))
+                headings.append(
+                    (offset, f"{match[1]}{(match[2] or '').upper()}", line)
+                )
         offset += len(line) + 1
 
     def is_contents(run: list[tuple[int, str, str]]) -> bool:
@@ -390,7 +454,9 @@ def find_sections(text: str) -> list[Section]:
         if run:
             gap = heading[0] - (run[-1][0] + len(run[-1][2]))
             # A table of contents names each item once, so a repeated item ends the run as a gap does.
-            if gap > TOC_MAX_GAP_CHARS or heading[1] in {item for _, item, _ in run}:
+            if gap > TOC_MAX_GAP_CHARS or heading[1] in {
+                item for _, item, _ in run
+            }:
                 if is_contents(run):
                     break
                 run = []
@@ -402,7 +468,9 @@ def find_sections(text: str) -> list[Section]:
     for start, item, line in headings:
         if start >= body_from and item not in first:
             first[item] = (start, line)
-    ordered = sorted((start, item, line) for item, (start, line) in first.items())
+    ordered = sorted(
+        (start, item, line) for item, (start, line) in first.items()
+    )
     sections: list[Section] = []
     for index, (start, item, line) in enumerate(ordered):
         end = ordered[index + 1][0] if index + 1 < len(ordered) else len(text)
@@ -422,7 +490,11 @@ def _annual_filings(submissions: dict[str, Any]) -> list[dict[str, str]]:
             accession = str(recent["accessionNumber"][position])
             document = str(recent["primaryDocument"][position])
             # Both are used in a file name and in a URL, so anything unexpected is left out.
-            if form not in ANNUAL_FORMS or not _ACCESSION_RE.match(accession) or not _DOCUMENT_RE.match(document):
+            if (
+                form not in ANNUAL_FORMS
+                or not _ACCESSION_RE.match(accession)
+                or not _DOCUMENT_RE.match(document)
+            ):
                 continue
             filings.append(
                 {
@@ -435,26 +507,43 @@ def _annual_filings(submissions: dict[str, Any]) -> list[dict[str, str]]:
             )
     except (KeyError, IndexError, TypeError) as exc:
         raise _unavailable(
-            sec_lookup.REASON_SEC_UNAVAILABLE, "SEC EDGAR returned a filing index in an unexpected shape."
+            sec_lookup.REASON_SEC_UNAVAILABLE,
+            "SEC EDGAR returned a filing index in an unexpected shape.",
         ) from exc
-    filings.sort(key=lambda filing: (filing["filing_date"], filing["accession_number"]), reverse=True)
+    filings.sort(
+        key=lambda filing: (filing["filing_date"], filing["accession_number"]),
+        reverse=True,
+    )
     return filings
 
 
-def _company(symbol: str, stored_index: dict[str, Any] | None, fetch: Fetch, now: datetime) -> dict[str, str]:
+def _company(
+    symbol: str,
+    stored_index: dict[str, Any] | None,
+    fetch: Fetch,
+    now: datetime,
+) -> dict[str, str]:
     """CIK (ten digits) and name: from the bundled figures, a stored index, or SEC's ticker list."""
     bundled = reported_financials.bundled_record(symbol)
     if bundled is not None:
-        return {"cik": str(bundled["cik"]).zfill(10), "name": str(bundled["name"])}
+        return {
+            "cik": str(bundled["cik"]).zfill(10),
+            "name": str(bundled["name"]),
+        }
     if stored_index is not None:
         return {"cik": stored_index["cik"], "name": stored_index["name"]}
     entry = sec_lookup.ticker_directory(fetch, now).get(symbol)
     if entry is None:
-        raise _unavailable(sec_lookup.REASON_UNKNOWN_TICKER, f"{symbol} is not in SEC's list of company tickers.")
+        raise _unavailable(
+            sec_lookup.REASON_UNKNOWN_TICKER,
+            f"{symbol} is not in SEC's list of company tickers.",
+        )
     return {"cik": entry["cik"], "name": entry["name"]}
 
 
-def filing_index(symbol: str, *, fetch: Fetch, allowed: bool, now: datetime) -> dict[str, Any]:
+def filing_index(
+    symbol: str, *, fetch: Fetch, allowed: bool, now: datetime
+) -> dict[str, Any]:
     """A company's annual reports as listed by SEC EDGAR, from the store when fresh enough.
 
     Raises:
@@ -463,21 +552,32 @@ def filing_index(symbol: str, *, fetch: Fetch, allowed: bool, now: datetime) -> 
     """
     path = _company_dir(symbol) / INDEX_FILE
     stored = _read_json(path)
-    if stored is not None and (not allowed or _age_hours(stored["retrieved_at_utc"], now) < INDEX_MAX_AGE_HOURS):
+    if stored is not None and (
+        not allowed
+        or _age_hours(stored["retrieved_at_utc"], now) < INDEX_MAX_AGE_HOURS
+    ):
         return stored
     if not allowed:
         raise _live_off(symbol, "A list of filings")
     try:
         company = _company(symbol, stored, fetch, now)
         url = SUBMISSIONS_URL.format(cik=company["cik"])
-        filings = _annual_filings(json.loads(_get(fetch, url, f"filing index for {symbol}")))
+        filings = _annual_filings(
+            json.loads(_get(fetch, url, f"filing index for {symbol}"))
+        )
     except sec_lookup.LookupUnavailable as exc:
         # An older stored index, with its retrieval time, is better than nothing when SEC is unreachable.
-        if stored is not None and exc.reason == sec_lookup.REASON_SEC_UNAVAILABLE:
+        if (
+            stored is not None
+            and exc.reason == sec_lookup.REASON_SEC_UNAVAILABLE
+        ):
             return stored
         raise
     except json.JSONDecodeError as exc:
-        raise _unavailable(sec_lookup.REASON_SEC_UNAVAILABLE, "SEC EDGAR returned a filing index that is not JSON.") from exc
+        raise _unavailable(
+            sec_lookup.REASON_SEC_UNAVAILABLE,
+            "SEC EDGAR returned a filing index that is not JSON.",
+        ) from exc
     index = {
         "ticker": symbol,
         "cik": company["cik"],
@@ -498,7 +598,12 @@ def _decode(payload: bytes) -> str:
 
 
 def _document(
-    index: dict[str, Any], filing: dict[str, str], *, fetch: Fetch, allowed: bool, now: datetime
+    index: dict[str, Any],
+    filing: dict[str, str],
+    *,
+    fetch: Fetch,
+    allowed: bool,
+    now: datetime,
 ) -> tuple[str, dict[str, Any]]:
     """Reading text and stored record of one filing's primary document, fetching it when it is not stored.
 
@@ -509,7 +614,10 @@ def _document(
     """
     symbol, accession = index["ticker"], filing["accession_number"]
     directory = _company_dir(symbol)
-    record_path, bytes_path = directory / f"{accession}.json", directory / f"{accession}.htm"
+    record_path, bytes_path = (
+        directory / f"{accession}.json",
+        directory / f"{accession}.htm",
+    )
     record = _read_json(record_path)
     if record is not None and bytes_path.exists():
         payload = bytes_path.read_bytes()
@@ -522,7 +630,9 @@ def _document(
     else:
         if not allowed:
             raise _live_off(symbol, f"The document of filing {accession}")
-        url = edgar_source.filing_document_url(index["cik"], accession, filing["primary_document"])
+        url = edgar_source.filing_document_url(
+            index["cik"], accession, filing["primary_document"]
+        )
         payload = _get(fetch, url, f"document of filing {accession}")
         record = {
             "ticker": symbol,
@@ -539,11 +649,22 @@ def _document(
 
     text_path = directory / f"{accession}.text.json"
     rendered = _read_json(text_path)
-    if rendered and rendered.get("render_version") == RENDER_VERSION and rendered.get("sha256") == record["sha256"]:
+    if (
+        rendered
+        and rendered.get("render_version") == RENDER_VERSION
+        and rendered.get("sha256") == record["sha256"]
+    ):
         text = rendered["text"]
     else:
         text = render_reading_text(_decode(payload))
-        _write_json(text_path, {"render_version": RENDER_VERSION, "sha256": record["sha256"], "text": text})
+        _write_json(
+            text_path,
+            {
+                "render_version": RENDER_VERSION,
+                "sha256": record["sha256"],
+                "text": text,
+            },
+        )
     if not text:
         raise _unavailable(
             REASON_NOT_READABLE,
@@ -564,7 +685,9 @@ def _settings(
 
 def _document_stored(symbol: str, accession: str) -> bool:
     directory = _company_dir(symbol)
-    return (directory / f"{accession}.json").exists() and (directory / f"{accession}.htm").exists()
+    return (directory / f"{accession}.json").exists() and (
+        directory / f"{accession}.htm"
+    ).exists()
 
 
 # --------------------------------------------------------------------------- what the tools call
@@ -591,8 +714,15 @@ def find_filings(
         LookupUnavailable: with ``reason`` one of the ``REASON_*`` codes of this module or
             of ``scripts/sec_lookup.py``.
     """
-    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIST_LIMIT:
-        raise _unavailable(REASON_INVALID_INPUT, f"limit must be a whole number from 1 to {MAX_LIST_LIMIT}.")
+    if (
+        isinstance(limit, bool)
+        or not isinstance(limit, int)
+        or not 1 <= limit <= MAX_LIST_LIMIT
+    ):
+        raise _unavailable(
+            REASON_INVALID_INPUT,
+            f"limit must be a whole number from 1 to {MAX_LIST_LIMIT}.",
+        )
     getter, allowed, moment = _settings(fetch, live, now)
     symbol = sec_lookup.normalise_ticker(ticker)
     index = filing_index(symbol, fetch=getter, allowed=allowed, now=moment)
@@ -613,7 +743,11 @@ def find_filings(
         "filings": [
             {
                 **filing,
-                "url": edgar_source.filing_document_url(index["cik"], filing["accession_number"], filing["primary_document"]),
+                "url": edgar_source.filing_document_url(
+                    index["cik"],
+                    filing["accession_number"],
+                    filing["primary_document"],
+                ),
                 "stored": _document_stored(symbol, filing["accession_number"]),
             }
             for filing in index["filings"][:limit]
@@ -622,7 +756,9 @@ def find_filings(
     }
 
 
-def _choose_filing(index: dict[str, Any], accession_number: str) -> dict[str, str]:
+def _choose_filing(
+    index: dict[str, Any], accession_number: str
+) -> dict[str, str]:
     symbol, filings = index["ticker"], index["filings"]
     if accession_number:
         for filing in filings:
@@ -646,14 +782,26 @@ def _choose_filing(index: dict[str, Any], accession_number: str) -> dict[str, st
 
 
 def _keywords(query: str) -> list[str]:
-    words = [word for word in re.findall(r"[a-z0-9][a-z0-9&'-]*", query.lower()) if len(word) >= 3]
-    return list(dict.fromkeys(word for word in words if word not in _STOP_WORDS))
+    words = [
+        word
+        for word in re.findall(r"[a-z0-9][a-z0-9&'-]*", query.lower())
+        if len(word) >= 3
+    ]
+    return list(
+        dict.fromkeys(word for word in words if word not in _STOP_WORDS)
+    )
 
 
 def _snap_back(text: str, position: int, floor: int) -> int:
     """The start of the line ``position`` lies in, when that is within reach and not below ``floor``."""
-    line_start = text.rfind("\n", max(floor, position - SNAP_CHARS), position) + 1
-    return line_start if line_start > 0 else (floor if position - floor <= SNAP_CHARS else position)
+    line_start = (
+        text.rfind("\n", max(floor, position - SNAP_CHARS), position) + 1
+    )
+    return (
+        line_start
+        if line_start > 0
+        else (floor if position - floor <= SNAP_CHARS else position)
+    )
 
 
 def _snap_forward(text: str, position: int, ceiling: int) -> int:
@@ -661,14 +809,23 @@ def _snap_forward(text: str, position: int, ceiling: int) -> int:
     if position >= ceiling:
         return ceiling
     line_end = text.find("\n", position, min(ceiling, position + SNAP_CHARS))
-    return line_end + 1 if line_end >= 0 else (ceiling if ceiling - position <= SNAP_CHARS else position)
+    return (
+        line_end + 1
+        if line_end >= 0
+        else (ceiling if ceiling - position <= SNAP_CHARS else position)
+    )
 
 
-def _query_windows(text: str, start: int, end: int, query: str) -> list[dict[str, Any]]:
+def _query_windows(
+    text: str, start: int, end: int, query: str
+) -> list[dict[str, Any]]:
     """Up to ``MAX_QUERY_WINDOWS`` passages of ``text[start:end]`` that hold most of the query's words, in document order."""
     keywords = _keywords(query)
     if not keywords:
-        raise _unavailable(REASON_INVALID_INPUT, "query needs at least one word of three or more letters.")
+        raise _unavailable(
+            REASON_INVALID_INPUT,
+            "query needs at least one word of three or more letters.",
+        )
     lowered = text.lower()
     phrase = " ".join(query.lower().split())
     scored: list[tuple[int, int]] = []
@@ -678,14 +835,24 @@ def _query_windows(text: str, start: int, end: int, query: str) -> list[dict[str
         if not found:
             continue
         occurrences = sum(min(chunk.count(keyword), 5) for keyword in found)
-        scored.append((len(found) * 100 + occurrences + (50 if phrase in chunk else 0), position))
+        scored.append(
+            (
+                len(found) * 100 + occurrences + (50 if phrase in chunk else 0),
+                position,
+            )
+        )
     scored.sort(key=lambda item: (-item[0], item[1]))
 
     chosen: list[tuple[int, int]] = []
     for _, position in scored:
         begin = _snap_back(text, position, start)
-        finish = _snap_forward(text, min(end, position + QUERY_WINDOW_CHARS), end)
-        if any(begin < other_finish and other_begin < finish for other_begin, other_finish in chosen):
+        finish = _snap_forward(
+            text, min(end, position + QUERY_WINDOW_CHARS), end
+        )
+        if any(
+            begin < other_finish and other_begin < finish
+            for other_begin, other_finish in chosen
+        ):
             continue
         chosen.append((begin, finish))
         if len(chosen) == MAX_QUERY_WINDOWS:
@@ -698,7 +865,9 @@ def _query_windows(text: str, start: int, end: int, query: str) -> list[dict[str
                 "start_offset": begin,
                 "end_offset": finish,
                 "text": text[begin:finish].strip("\n"),
-                "query_words_found": [keyword for keyword in keywords if keyword in chunk],
+                "query_words_found": [
+                    keyword for keyword in keywords if keyword in chunk
+                ],
             }
         )
     return windows
@@ -745,15 +914,27 @@ def read_filing_text(
     item = normalise_section(section)
     wanted = " ".join(str(query).split())
     if len(wanted) > MAX_QUERY_CHARS:
-        raise _unavailable(REASON_INVALID_INPUT, f"query must be at most {MAX_QUERY_CHARS} characters.")
-    if isinstance(start_offset, bool) or not isinstance(start_offset, int) or start_offset < 0:
-        raise _unavailable(REASON_INVALID_INPUT, "start_offset must be a whole number, 0 or more.")
+        raise _unavailable(
+            REASON_INVALID_INPUT,
+            f"query must be at most {MAX_QUERY_CHARS} characters.",
+        )
+    if (
+        isinstance(start_offset, bool)
+        or not isinstance(start_offset, int)
+        or start_offset < 0
+    ):
+        raise _unavailable(
+            REASON_INVALID_INPUT,
+            "start_offset must be a whole number, 0 or more.",
+        )
 
     getter, allowed, moment = _settings(fetch, live, now)
     symbol = sec_lookup.normalise_ticker(ticker)
     index = filing_index(symbol, fetch=getter, allowed=allowed, now=moment)
     filing = _choose_filing(index, accession)
-    text, record = _document(index, filing, fetch=getter, allowed=allowed, now=moment)
+    text, record = _document(
+        index, filing, fetch=getter, allowed=allowed, now=moment
+    )
 
     sections = find_sections(text)
     scope: Section | None = None
@@ -767,10 +948,19 @@ def read_filing_text(
                 f"{filing['accession_number']}. Items located: {located}. Search the whole document with a "
                 "query instead.",
             )
-    scope_start, scope_end = (scope.start, scope.end) if scope else (0, len(text))
+    scope_start, scope_end = (
+        (scope.start, scope.end) if scope else (0, len(text))
+    )
 
     def item_at(position: int) -> str | None:
-        return next((found.item for found in sections if found.start <= position < found.end), None)
+        return next(
+            (
+                found.item
+                for found in sections
+                if found.start <= position < found.end
+            ),
+            None,
+        )
 
     next_offset: int | None = None
     notes: list[str] = []
@@ -783,7 +973,9 @@ def read_filing_text(
     if wanted:
         windows = _query_windows(text, scope_start, scope_end, wanted)
         if not windows:
-            notes.append("No passage of the text searched holds any of the query's words.")
+            notes.append(
+                "No passage of the text searched holds any of the query's words."
+            )
     else:
         begin = start_offset or scope_start
         if not scope_start <= begin < scope_end:
@@ -791,8 +983,16 @@ def read_filing_text(
                 REASON_INVALID_INPUT,
                 f"start_offset {start_offset} lies outside the text to read (characters {scope_start} to {scope_end}).",
             )
-        finish = _snap_forward(text, min(scope_end, begin + READ_WINDOW_CHARS), scope_end)
-        windows = [{"start_offset": begin, "end_offset": finish, "text": text[begin:finish].strip("\n")}]
+        finish = _snap_forward(
+            text, min(scope_end, begin + READ_WINDOW_CHARS), scope_end
+        )
+        windows = [
+            {
+                "start_offset": begin,
+                "end_offset": finish,
+                "text": text[begin:finish].strip("\n"),
+            }
+        ]
         next_offset = finish if finish < scope_end else None
     for window in windows:
         window["section"] = item_at(window["start_offset"])
@@ -829,8 +1029,22 @@ def stored_reading_text(ticker: str, accession_number: str) -> str:
     """
     symbol = sec_lookup.normalise_ticker(ticker)
     if not _ACCESSION_RE.match(str(accession_number)):
-        raise _unavailable(REASON_INVALID_INPUT, f"{str(accession_number)[:30]!r} is not an accession number.")
-    index = filing_index(symbol, fetch=sec_lookup.http_get, allowed=False, now=sec_lookup.utc_now())
+        raise _unavailable(
+            REASON_INVALID_INPUT,
+            f"{str(accession_number)[:30]!r} is not an accession number.",
+        )
+    index = filing_index(
+        symbol,
+        fetch=sec_lookup.http_get,
+        allowed=False,
+        now=sec_lookup.utc_now(),
+    )
     filing = _choose_filing(index, str(accession_number))
-    text, _ = _document(index, filing, fetch=sec_lookup.http_get, allowed=False, now=sec_lookup.utc_now())
+    text, _ = _document(
+        index,
+        filing,
+        fetch=sec_lookup.http_get,
+        allowed=False,
+        now=sec_lookup.utc_now(),
+    )
     return text

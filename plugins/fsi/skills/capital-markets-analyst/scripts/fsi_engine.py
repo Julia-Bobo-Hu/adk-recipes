@@ -7,20 +7,22 @@ Python ``decimal.Decimal`` with explicit provenance spans and compliance guardra
 from __future__ import annotations
 
 import argparse
-from collections.abc import Sequence
-from dataclasses import dataclass
-from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import hashlib
 import json
-from pathlib import Path
 import re
 import sys
+from collections.abc import Sequence
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from pathlib import Path
 from typing import Any
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
-SAMPLE_BOOK_PATH = SKILL_ROOT / "assets" / "sample_10k_book" / "sp500_sample_book.json"
+SAMPLE_BOOK_PATH = (
+    SKILL_ROOT / "assets" / "sample_10k_book" / "sp500_sample_book.json"
+)
 EVAL_YAML_PATH = SKILL_ROOT / "EVAL.yaml"
 
 TWOPLACES = Decimal("0.01")
@@ -70,7 +72,9 @@ DIRECTIONS = (DIRECTION_INCREASE, DIRECTION_DECREASE, DIRECTION_EITHER)
 # How a scenario figure was obtained from the figure or figures the filing states.
 METHOD_STATED = "stated"  # the filing states a figure for exactly this move; nothing is scaled
 METHOD_DERIVED = "derived"  # the move is the disclosed one, but its figure is computed from several stated figures
-METHOD_SCALED = "scaled"  # one stated figure multiplied by (scenario move / stated move)
+METHOD_SCALED = (
+    "scaled"  # one stated figure multiplied by (scenario move / stated move)
+)
 METHOD_INTERPOLATED = "interpolated"  # on the straight line between the two nearest stated figures
 METHODS = (METHOD_STATED, METHOD_DERIVED, METHOD_SCALED, METHOD_INTERPOLATED)
 
@@ -80,8 +84,14 @@ TENPLACES = Decimal("0.0000000001")
 
 ADVISORY_PROHIBITED_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\b(?:strong\s+)?(?:buy|sell)\b", re.IGNORECASE),
-    re.compile(r"\brecommend(?:s|ed|ing)?\s+(?:buying|selling|holding)\b", re.IGNORECASE),
-    re.compile(r"\b(?:overweight|underweight|outperform|underperform)\s+rating\b", re.IGNORECASE),
+    re.compile(
+        r"\brecommend(?:s|ed|ing)?\s+(?:buying|selling|holding)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:overweight|underweight|outperform|underperform)\s+rating\b",
+        re.IGNORECASE,
+    ),
     re.compile(r"\bprice\s+target\s*(?:of|:|\$)\s*\$?\d+", re.IGNORECASE),
 )
 
@@ -139,11 +149,19 @@ def sensitivity_passages(info: dict[str, Any]) -> list[dict[str, str]]:
             for passage in passages
         ]
     if info.get("verbatim_quote"):
-        return [{"kind": "sentence", "section": info["section"], "text": info["verbatim_quote"]}]
+        return [
+            {
+                "kind": "sentence",
+                "section": info["section"],
+                "text": info["verbatim_quote"],
+            }
+        ]
     return []
 
 
-def canonical_excerpt_passages(dataset: dict[str, Any], ticker: str) -> list[dict[str, str]]:
+def canonical_excerpt_passages(
+    dataset: dict[str, Any], ticker: str
+) -> list[dict[str, str]]:
     """Return the passages bundled for one issuer document, in canonical order.
 
     Order: rate passages, oil passages, the disclosed-link passages cited to this
@@ -162,12 +180,17 @@ def canonical_excerpt_passages(dataset: dict[str, Any], ticker: str) -> list[dic
     for factor in ("rate", "oil"):
         for passage in sensitivity_passages(company["sensitivities"][factor]):
             add(passage["section"], passage["text"])
-    for edge in sorted(dataset["supply_chain_edges"], key=lambda item: item["edge_id"]):
+    for edge in sorted(
+        dataset["supply_chain_edges"], key=lambda item: item["edge_id"]
+    ):
         if edge["doc_id"] == company["filing_doc_id"]:
             add(edge["section"], edge["verbatim_quote"])
     watch = company.get("yoy_delta") or {}
     if watch.get("evidence_quote"):
-        add(watch.get("evidence_section", "Period-over-period evidence"), watch["evidence_quote"])
+        add(
+            watch.get("evidence_section", "Period-over-period evidence"),
+            watch["evidence_quote"],
+        )
     rubric = watch.get("credit_rubric") or {}
     if rubric.get("evidence_quote"):
         add("Credit rubric evidence", rubric["evidence_quote"])
@@ -185,13 +208,17 @@ def compute_excerpt_sha256(dataset: dict[str, Any], ticker: str) -> str:
         "doc_id": dataset["companies"][ticker]["filing_doc_id"],
         "passages": canonical_excerpt_passages(dataset, ticker),
     }
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    canonical = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def dataset_fingerprint(dataset: dict[str, Any]) -> str:
     """SHA-256 of the whole dataset, used to tie an evaluation run to the data it ran on."""
-    canonical = json.dumps(dataset, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    canonical = json.dumps(
+        dataset, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
@@ -200,7 +227,8 @@ def verify_excerpt_hashes(dataset: dict[str, Any]) -> list[str]:
     return [
         ticker
         for ticker, company in dataset["companies"].items()
-        if company.get("excerpt_sha256") != compute_excerpt_sha256(dataset, ticker)
+        if company.get("excerpt_sha256")
+        != compute_excerpt_sha256(dataset, ticker)
     ]
 
 
@@ -273,7 +301,11 @@ def _oil_basis_pct(info: dict[str, Any]) -> Decimal | None:
         return None
     if info.get("disclosed_basis_pct") is not None:
         return Decimal(str(info["disclosed_basis_pct"]))
-    return Decimal(str(info["disclosed_basis_value"])) * Decimal("100") / _oil_price_per_basis_unit(info)
+    return (
+        Decimal(str(info["disclosed_basis_value"]))
+        * Decimal("100")
+        / _oil_price_per_basis_unit(info)
+    )
 
 
 def _oil_multiplier(info: dict[str, Any], oil_pct: Decimal) -> Decimal:
@@ -284,7 +316,11 @@ def _oil_multiplier(info: dict[str, Any], oil_pct: Decimal) -> Decimal:
     basis_value = Decimal(str(info["disclosed_basis_value"]))
     if basis_value == 0:
         return Decimal("0")
-    return oil_pct * _oil_price_per_basis_unit(info) / (basis_value * Decimal("100"))
+    return (
+        oil_pct
+        * _oil_price_per_basis_unit(info)
+        / (basis_value * Decimal("100"))
+    )
 
 
 def _oil_basis_label(info: dict[str, Any], basis_pct: Decimal) -> str:
@@ -292,7 +328,10 @@ def _oil_basis_label(info: dict[str, Any], basis_pct: Decimal) -> str:
     unit = info.get("disclosed_basis_unit")
     if info.get("disclosed_basis_pct") is not None or unit is None:
         return f"{basis_pct}% linear basis"
-    unit_text = {"usd_per_gallon": "USD per gallon", "usd_per_barrel": "USD per barrel"}[unit]
+    unit_text = {
+        "usd_per_gallon": "USD per gallon",
+        "usd_per_barrel": "USD per barrel",
+    }[unit]
     return (
         f"{info['disclosed_basis_value']} {unit_text} basis "
         f"({q4(basis_pct)}% of the {info['reference_price_usd_per_gallon']} USD per gallon reference price)"
@@ -348,30 +387,66 @@ def read_stated_points(points: Sequence[StatedPoint], move: Decimal) -> Reading:
         ValueError: if ``points`` is empty or holds a zero move.
     """
     if not points or any(point.move == 0 for point in points):
-        raise ValueError("A sensitivity needs at least one stated move, and no stated move may be zero.")
+        raise ValueError(
+            "A sensitivity needs at least one stated move, and no stated move may be zero."
+        )
     if move == 0:
         return Reading(Decimal("0"), None, (), Decimal("0"), False)
 
-    same_direction = [point for point in points if (point.move > 0) == (move > 0)]
+    same_direction = [
+        point for point in points if (point.move > 0) == (move > 0)
+    ]
     mirrored = not same_direction
     # On the mirrored side the same curve is read at the opposite move and its figure changes sign.
     target = -move if mirrored else move
-    ordered = sorted(same_direction or points, key=lambda point: abs(point.move))
+    ordered = sorted(
+        same_direction or points, key=lambda point: abs(point.move)
+    )
 
     exact = next((point for point in ordered if point.move == target), None)
     if exact is not None and not mirrored:
-        return Reading(exact.impact_m, METHOD_DERIVED if exact.derived else METHOD_STATED, (exact,), Decimal("1"), False)
+        return Reading(
+            exact.impact_m,
+            METHOD_DERIVED if exact.derived else METHOD_STATED,
+            (exact,),
+            Decimal("1"),
+            False,
+        )
 
     nearest, furthest = ordered[0], ordered[-1]
-    if exact is not None or abs(target) < abs(nearest.move) or abs(target) > abs(furthest.move):
-        anchor = exact or (nearest if abs(target) < abs(nearest.move) else furthest)
+    if (
+        exact is not None
+        or abs(target) < abs(nearest.move)
+        or abs(target) > abs(furthest.move)
+    ):
+        anchor = exact or (
+            nearest if abs(target) < abs(nearest.move) else furthest
+        )
         multiplier = move / anchor.move
-        return Reading(anchor.impact_m * multiplier, METHOD_SCALED, (anchor,), multiplier, mirrored)
+        return Reading(
+            anchor.impact_m * multiplier,
+            METHOD_SCALED,
+            (anchor,),
+            multiplier,
+            mirrored,
+        )
 
-    upper = next(index for index, point in enumerate(ordered) if abs(point.move) > abs(target))
+    upper = next(
+        index
+        for index, point in enumerate(ordered)
+        if abs(point.move) > abs(target)
+    )
     low, high = ordered[upper - 1], ordered[upper]
-    value = low.impact_m + (high.impact_m - low.impact_m) * (target - low.move) / (high.move - low.move)
-    return Reading(-value if mirrored else value, METHOD_INTERPOLATED, (low, high), None, mirrored)
+    value = low.impact_m + (high.impact_m - low.impact_m) * (
+        target - low.move
+    ) / (high.move - low.move)
+    return Reading(
+        -value if mirrored else value,
+        METHOD_INTERPOLATED,
+        (low, high),
+        None,
+        mirrored,
+    )
 
 
 def _signed(value: Decimal) -> str:
@@ -392,10 +467,18 @@ def stated_rate_points(info: dict[str, Any]) -> list[StatedPoint]:
     derived = bool(info.get("components"))
     points = [StatedPoint(basis, impact, f"{_signed(basis)} bp", derived)]
     if info.get("disclosed_direction") == DIRECTION_EITHER:
-        points.append(StatedPoint(-basis, -impact, f"{_signed(-basis)} bp", derived))
+        points.append(
+            StatedPoint(-basis, -impact, f"{_signed(-basis)} bp", derived)
+        )
     for other in info.get("other_stated_moves") or []:
         move = Decimal(str(other["move_bps"]))
-        points.append(StatedPoint(move, Decimal(str(other["pre_tax_impact_m"])), f"{_signed(move)} bp"))
+        points.append(
+            StatedPoint(
+                move,
+                Decimal(str(other["pre_tax_impact_m"])),
+                f"{_signed(move)} bp",
+            )
+        )
     return points
 
 
@@ -403,7 +486,10 @@ def _oil_move_label(info: dict[str, Any], sign: Decimal) -> str:
     """Name the stated fuel move (``sign`` 1) or its opposite (``sign`` -1) in the unit the filing uses."""
     if info.get("disclosed_basis_pct") is not None:
         return f"{_signed(Decimal(str(info['disclosed_basis_pct'])) * sign)}%"
-    unit_text = {"usd_per_gallon": "USD per gallon", "usd_per_barrel": "USD per barrel"}[info["disclosed_basis_unit"]]
+    unit_text = {
+        "usd_per_gallon": "USD per gallon",
+        "usd_per_barrel": "USD per barrel",
+    }[info["disclosed_basis_unit"]]
     return f"{_signed(Decimal(str(info['disclosed_basis_value'])) * sign)} {unit_text}"
 
 
@@ -415,9 +501,15 @@ def stated_oil_points(info: dict[str, Any]) -> list[StatedPoint]:
     either direction, the opposite move is ``-1``.
     """
     impact = Decimal(str(info["pre_tax_impact_m"]))
-    points = [StatedPoint(Decimal("1"), impact, _oil_move_label(info, Decimal("1")))]
+    points = [
+        StatedPoint(Decimal("1"), impact, _oil_move_label(info, Decimal("1")))
+    ]
     if info.get("disclosed_direction") == DIRECTION_EITHER:
-        points.append(StatedPoint(Decimal("-1"), -impact, _oil_move_label(info, Decimal("-1"))))
+        points.append(
+            StatedPoint(
+                Decimal("-1"), -impact, _oil_move_label(info, Decimal("-1"))
+            )
+        )
     return points
 
 
@@ -447,10 +539,18 @@ def _usd_m_text(value: Decimal) -> str:
 
 def _multiple_beyond_limit(reading: Reading | None) -> Decimal | None:
     """How many times its stated move a scaled figure is stretched, when that is more than 2x; otherwise None."""
-    if reading is None or reading.method != METHOD_SCALED or reading.multiplier is None:
+    if (
+        reading is None
+        or reading.method != METHOD_SCALED
+        or reading.multiplier is None
+    ):
         return None
     multiple = abs(reading.multiplier)
-    return multiple if multiple > EXTRAPOLATION_LIMIT and reading.used[0].impact_m != 0 else None
+    return (
+        multiple
+        if multiple > EXTRAPOLATION_LIMIT and reading.used[0].impact_m != 0
+        else None
+    )
 
 
 def _unstated_direction(reading: Reading | None) -> bool:
@@ -482,18 +582,34 @@ def _method_note(label: str, reading: Reading, scenario: str) -> str:
             f"{label}: interpolated on a straight line between the filing's figures for {first.label} "
             f"({_usd_m_text(first.impact_m)}) and {second.label} ({_usd_m_text(second.impact_m)})"
         )
-        return f"{between}, then given the opposite sign for {scenario}." if reading.mirrored else f"{between}, at {scenario}."
+        return (
+            f"{between}, then given the opposite sign for {scenario}."
+            if reading.mirrored
+            else f"{between}, at {scenario}."
+        )
     if reading.multiplier is None:
-        raise ValueError("A scaled figure carries the multiplier it was scaled by.")
+        raise ValueError(
+            "A scaled figure carries the multiplier it was scaled by."
+        )
     rounded = q2(reading.multiplier)
-    multiplier = rounded if Decimal(rounded) == reading.multiplier else f"{rounded} (rounded)"
+    multiplier = (
+        rounded
+        if Decimal(rounded) == reading.multiplier
+        else f"{rounded} (rounded)"
+    )
     source = "the derived figure" if first.derived else "the filing's figure"
     return f"{label}: {source} for a {first.label} move ({_usd_m_text(first.impact_m)}), scaled by {multiplier} to {scenario}."
 
 
-def _direction_flag(label: str, scenario: str, scenario_is_increase: bool) -> str:
+def _direction_flag(
+    label: str, scenario: str, scenario_is_increase: bool
+) -> str:
     """Warning for a figure in a direction of move the filing states no figure for."""
-    moved, stated = ("an increase", "a decrease") if scenario_is_increase else ("a decrease", "an increase")
+    moved, stated = (
+        ("an increase", "a decrease")
+        if scenario_is_increase
+        else ("a decrease", "an increase")
+    )
     return (
         f"{label} shock ({scenario}) is {moved}, but the filing states its figure for {stated} only. "
         f"The figure assumes {moved} has the same effect with the opposite sign."
@@ -504,7 +620,14 @@ def _figures_used(reading: Reading | None) -> list[dict[str, Any]]:
     """The stated point or points behind a figure, for the tool result."""
     if reading is None:
         return []
-    return [{"move": point.label, "pre_tax_m": q2(point.impact_m), "derived": point.derived} for point in reading.used]
+    return [
+        {
+            "move": point.label,
+            "pre_tax_m": q2(point.impact_m),
+            "derived": point.derived,
+        }
+        for point in reading.used
+    ]
 
 
 def _multiplier_text(reading: Reading | None) -> str | None:
@@ -526,7 +649,11 @@ def filing_link(company: dict[str, Any] | None) -> dict[str, str]:
     SEC EDGAR. A dataset without it yields an empty dict: no address is ever constructed here.
     """
     filing = (company or {}).get("filing") or {}
-    return {key: str(filing[key]) for key in ("url", "accession_number") if filing.get(key)}
+    return {
+        key: str(filing[key])
+        for key in ("url", "accession_number")
+        if filing.get(key)
+    }
 
 
 def _provenance_entry(
@@ -587,17 +714,31 @@ def compute_company_shock(
     oil_info = sens["oil"]
 
     rate_basis = _rate_basis(rate_info)
-    rate_disclosed_m = Decimal(str(rate_info["pre_tax_impact_m"])) if rate_basis is not None else Decimal("0")
+    rate_disclosed_m = (
+        Decimal(str(rate_info["pre_tax_impact_m"]))
+        if rate_basis is not None
+        else Decimal("0")
+    )
     # No basis, or a zero one, leaves nothing to read a figure from.
     rate_points = stated_rate_points(rate_info) if rate_basis else []
-    rate_reading = read_stated_points(rate_points, rate_bps) if rate_points else None
+    rate_reading = (
+        read_stated_points(rate_points, rate_bps) if rate_points else None
+    )
     rate_scaled_m = rate_reading.value_m if rate_reading else Decimal("0")
 
     oil_basis = _oil_basis_pct(oil_info)
-    oil_disclosed_m = Decimal(str(oil_info["pre_tax_impact_m"])) if oil_basis is not None else Decimal("0")
+    oil_disclosed_m = (
+        Decimal(str(oil_info["pre_tax_impact_m"]))
+        if oil_basis is not None
+        else Decimal("0")
+    )
     oil_points = stated_oil_points(oil_info) if oil_basis else []
     # A fuel scenario is measured in multiples of the stated basis, computed without rounding the percent basis.
-    oil_reading = read_stated_points(oil_points, _oil_multiplier(oil_info, oil_pct)) if oil_points else None
+    oil_reading = (
+        read_stated_points(oil_points, _oil_multiplier(oil_info, oil_pct))
+        if oil_points
+        else None
+    )
     oil_scaled_m = oil_reading.value_m if oil_reading else Decimal("0")
 
     total_pre_tax_m = rate_scaled_m + oil_scaled_m
@@ -607,7 +748,11 @@ def compute_company_shock(
     # The part of the total that the filing states for exactly this move (method "stated"), apart from
     # the part this tool obtained by scaling, interpolating or deriving. Both use the same tax rate.
     stated_pre_tax_m = sum(
-        (reading.value_m for reading in (rate_reading, oil_reading) if reading and reading.method == METHOD_STATED),
+        (
+            reading.value_m
+            for reading in (rate_reading, oil_reading)
+            if reading and reading.method == METHOD_STATED
+        ),
         Decimal("0"),
     )
     stated_after_tax_m = stated_pre_tax_m * (Decimal("1") - tax_rate)
@@ -616,7 +761,11 @@ def compute_company_shock(
     baseline_eps = Decimal(str(xbrl["diluted_eps"]))
     eps_delta = after_tax_m / diluted_shares_m
     # A percentage of a zero or negative base is not meaningful, so none is reported for a loss year.
-    eps_pct_of_fy = (eps_delta / baseline_eps) * Decimal("100") if baseline_eps > 0 else None
+    eps_pct_of_fy = (
+        (eps_delta / baseline_eps) * Decimal("100")
+        if baseline_eps > 0
+        else None
+    )
 
     # Notes on the conversion to after-tax earnings and EPS. They are data facts of the issuer, so they
     # do not depend on the scenario, and they are given only where the filing has a figure to convert.
@@ -641,7 +790,10 @@ def compute_company_shock(
         )
 
     # How each figure was obtained. Unlike the notes above, these depend on the scenario.
-    rate_scenario, oil_scenario = f"{_signed(rate_bps)} bp", f"{_signed(oil_pct)}%"
+    rate_scenario, oil_scenario = (
+        f"{_signed(rate_bps)} bp",
+        f"{_signed(oil_pct)}%",
+    )
     method_notes: list[str] = []
     if rate_reading is not None:
         method_notes.append(_method_note("Rate", rate_reading, rate_scenario))
@@ -664,16 +816,22 @@ def compute_company_shock(
 
     direction_flags: list[str] = []
     if _unstated_direction(rate_reading):
-        direction_flags.append(_direction_flag("Rate", rate_scenario, rate_bps > 0))
+        direction_flags.append(
+            _direction_flag("Rate", rate_scenario, rate_bps > 0)
+        )
     if _unstated_direction(oil_reading):
-        direction_flags.append(_direction_flag("Oil", oil_scenario, oil_pct > 0))
+        direction_flags.append(
+            _direction_flag("Oil", oil_scenario, oil_pct > 0)
+        )
 
     non_comparable_flags: list[str] = []
     coverage_notes: list[str] = []
     basis_notes: list[str] = []
     for label, info in (("Rate", rate_info), ("Oil", oil_info)):
         if info.get("non_comparable_flag"):
-            non_comparable_flags.append(f"{label}: {info['non_comparable_flag']}")
+            non_comparable_flags.append(
+                f"{label}: {info['non_comparable_flag']}"
+            )
         if info.get("coverage_note"):
             coverage_notes.append(f"{label}: {info['coverage_note']}")
         for key in ("derivation", "basis_note"):
@@ -688,7 +846,9 @@ def compute_company_shock(
     elif oil_info.get("disclosed_basis_pct") is not None:
         oil_basis_text = str(oil_basis)
     else:
-        oil_basis_text = str(oil_basis.quantize(TENPLACES, rounding=ROUND_HALF_UP))
+        oil_basis_text = str(
+            oil_basis.quantize(TENPLACES, rounding=ROUND_HALF_UP)
+        )
 
     return {
         "ticker": company["ticker"],
@@ -704,26 +864,45 @@ def compute_company_shock(
         },
         "disclosed_basis": {
             "rate_status": rate_info.get("status", STATUS_INCOME_STATEMENT),
-            "rate_basis_bps": str(rate_basis) if rate_basis is not None else None,
-            "rate_pre_tax_m": q2(rate_disclosed_m) if rate_basis is not None else None,
+            "rate_basis_bps": str(rate_basis)
+            if rate_basis is not None
+            else None,
+            "rate_pre_tax_m": q2(rate_disclosed_m)
+            if rate_basis is not None
+            else None,
             "oil_status": oil_info.get("status", STATUS_INCOME_STATEMENT),
             "oil_basis_pct": oil_basis_text,
-            "oil_pre_tax_m": q2(oil_disclosed_m) if oil_basis is not None else None,
+            "oil_pre_tax_m": q2(oil_disclosed_m)
+            if oil_basis is not None
+            else None,
             "oil_basis_unit": oil_info.get("disclosed_basis_unit"),
             "oil_basis_value": oil_info.get("disclosed_basis_value"),
-            "oil_reference_price_usd_per_gallon": oil_info.get("reference_price_usd_per_gallon"),
+            "oil_reference_price_usd_per_gallon": oil_info.get(
+                "reference_price_usd_per_gallon"
+            ),
             # The direction of move the quoted passage states its figure for, the further rate moves the
             # filing states a figure for, and the directions covered once those are counted.
-            "rate_direction": _quoted_direction(rate_info, rate_points[0].move) if rate_points else None,
+            "rate_direction": _quoted_direction(rate_info, rate_points[0].move)
+            if rate_points
+            else None,
             "rate_other_stated_moves": [
-                {"move_bps": str(Decimal(str(other["move_bps"]))), "pre_tax_m": q2(Decimal(str(other["pre_tax_impact_m"])))}
+                {
+                    "move_bps": str(Decimal(str(other["move_bps"]))),
+                    "pre_tax_m": q2(Decimal(str(other["pre_tax_impact_m"]))),
+                }
                 for other in (rate_info.get("other_stated_moves") or [])
             ]
             if rate_points
             else [],
-            "rate_stated_for": _stated_for(rate_points, rate_points[0].move) if rate_points else None,
-            "oil_direction": _quoted_direction(oil_info, oil_basis) if oil_points and oil_basis is not None else None,
-            "oil_stated_for": _stated_for(oil_points, oil_basis) if oil_points and oil_basis is not None else None,
+            "rate_stated_for": _stated_for(rate_points, rate_points[0].move)
+            if rate_points
+            else None,
+            "oil_direction": _quoted_direction(oil_info, oil_basis)
+            if oil_points and oil_basis is not None
+            else None,
+            "oil_stated_for": _stated_for(oil_points, oil_basis)
+            if oil_points and oil_basis is not None
+            else None,
         },
         "scaled_impact": {
             # Scenario move divided by the stated move the figure is scaled from: 1.00 when the filing
@@ -739,14 +918,22 @@ def compute_company_shock(
             # figure given the opposite sign for an unstated direction). The estimated part is the rest of
             # the rounded total, so the two parts add up to the total as shown.
             "stated_pre_tax_m": q2(stated_pre_tax_m),
-            "estimated_pre_tax_m": _rest_text(total_pre_tax_m, stated_pre_tax_m),
+            "estimated_pre_tax_m": _rest_text(
+                total_pre_tax_m, stated_pre_tax_m
+            ),
             "stated_after_tax_m": q2(stated_after_tax_m),
-            "estimated_after_tax_m": _rest_text(after_tax_m, stated_after_tax_m),
+            "estimated_after_tax_m": _rest_text(
+                after_tax_m, stated_after_tax_m
+            ),
             "eps_delta": q4(eps_delta),
-            "eps_pct_of_fy": q2(eps_pct_of_fy) if eps_pct_of_fy is not None else None,
+            "eps_pct_of_fy": q2(eps_pct_of_fy)
+            if eps_pct_of_fy is not None
+            else None,
             # The rate that entered the after-tax figure: the XBRL effective rate as filed, or the statutory rate.
             "tax_rate_applied": (
-                xbrl["effective_tax_rate"] if tax_basis == TAX_BASIS_XBRL_EFFECTIVE else str(tax_rate)
+                xbrl["effective_tax_rate"]
+                if tax_basis == TAX_BASIS_XBRL_EFFECTIVE
+                else str(tax_rate)
             ),
             "tax_rate_basis": tax_basis,
             # How each figure was obtained (one of METHODS, or None when the factor has no figure or does
@@ -768,10 +955,20 @@ def compute_company_shock(
         "basis_notes": basis_notes,
         "provenance": [
             _provenance_entry(
-                "interest_rate", rate_info, doc_id=doc_id, sha256=sha256, source_posture=source_posture, link=link
+                "interest_rate",
+                rate_info,
+                doc_id=doc_id,
+                sha256=sha256,
+                source_posture=source_posture,
+                link=link,
             ),
             _provenance_entry(
-                "commodity_oil", oil_info, doc_id=doc_id, sha256=sha256, source_posture=source_posture, link=link
+                "commodity_oil",
+                oil_info,
+                doc_id=doc_id,
+                sha256=sha256,
+                source_posture=source_posture,
+                link=link,
             ),
         ],
     }
@@ -800,7 +997,7 @@ def traverse_supply_chain_contagion(
 
     # Directional contagion matching BigQuery GQL:
     # (hop3)-[e2]->(hop2)-[e1]->(shocked_hop1)
-    node_hop: dict[str, int] = {t: 1 for t in hop1_tickers}
+    node_hop: dict[str, int] = dict.fromkeys(hop1_tickers, 1)
     active_edges: list[dict[str, Any]] = []
     seen_edge_ids: set[str] = set()
 
@@ -813,7 +1010,11 @@ def traverse_supply_chain_contagion(
             if src not in node_hop:
                 node_hop[src] = 2
                 hop2_tickers.add(src)
-            active_edges.append(_format_graph_edge(edge, companies, hop_order=2, source_posture=posture))
+            active_edges.append(
+                _format_graph_edge(
+                    edge, companies, hop_order=2, source_posture=posture
+                )
+            )
 
     # Hop 3 discovery: upstream suppliers/lenders feeding into Hop 2 ripple nodes (e.g. HXL/GE/RTX/JPM -> BA)
     for edge in all_edges:
@@ -824,11 +1025,23 @@ def traverse_supply_chain_contagion(
             seen_edge_ids.add(edge["edge_id"])
             if src not in node_hop:
                 node_hop[src] = 3
-            active_edges.append(_format_graph_edge(edge, companies, hop_order=3, source_posture=posture))
+            active_edges.append(
+                _format_graph_edge(
+                    edge, companies, hop_order=3, source_posture=posture
+                )
+            )
 
     # Include any remaining book holdings as baseline portfolio nodes (hop 0 = unshocked direct holding)
     for ticker in selected_tickers:
-        node_hop.setdefault(ticker, 1 if Decimal(company_results[ticker]["scaled_impact"]["total_pre_tax_m"]) != 0 else 0)
+        node_hop.setdefault(
+            ticker,
+            1
+            if Decimal(
+                company_results[ticker]["scaled_impact"]["total_pre_tax_m"]
+            )
+            != 0
+            else 0,
+        )
 
     nodes: list[dict[str, Any]] = []
     for ticker, hop in sorted(node_hop.items(), key=lambda kv: (kv[1], kv[0])):
@@ -847,8 +1060,12 @@ def traverse_supply_chain_contagion(
                     2: "2nd-Order Customer/Supplier Ripple",
                     3: "3rd-Order Upstream Contagion",
                 }[hop],
-                "total_pre_tax_m": shock["scaled_impact"]["total_pre_tax_m"] if shock else "0.00",
-                "eps_delta": shock["scaled_impact"]["eps_delta"] if shock else "0.0000",
+                "total_pre_tax_m": shock["scaled_impact"]["total_pre_tax_m"]
+                if shock
+                else "0.00",
+                "eps_delta": shock["scaled_impact"]["eps_delta"]
+                if shock
+                else "0.0000",
             }
         )
 
@@ -945,7 +1162,7 @@ FROM GRAPH_TABLE (
     e2.verbatim_quote AS hop3_citation
   )
 )
-ORDER BY shocked_ticker, hop2_ticker, hop3_ticker;"""
+ORDER BY shocked_ticker, hop2_ticker, hop3_ticker;"""  # noqa: S608 - BigQuery DDL template
 
 
 # Units in which a passage may state a USD amount, each as a multiple of one USD million.
@@ -976,7 +1193,9 @@ def usd_millions(amount: str, unit: str) -> Decimal:
     key = str(unit).strip().lower()
     key = key if key.endswith("s") else f"{key}s"
     if key not in AMOUNT_UNITS:
-        raise ValueError(f"disclosed_impact_unit must be one of {', '.join(AMOUNT_UNITS)}; got {str(unit)[:40]!r}.")
+        raise ValueError(
+            f"disclosed_impact_unit must be one of {', '.join(AMOUNT_UNITS)}; got {str(unit)[:40]!r}."
+        )
     text = str(amount).strip()
     if _GROUPED_AMOUNT_RE.match(text):
         text = text.replace(",", "")
@@ -1021,11 +1240,15 @@ def scale_disclosed_sensitivity(
         tax_rate = Decimal(str(effective_tax_rate))
         shares_m = Decimal(str(diluted_shares_m))
     except InvalidOperation as exc:
-        raise ValueError("All numeric inputs must be plain decimal numbers (e.g. '-11', '0.215').") from exc
+        raise ValueError(
+            "All numeric inputs must be plain decimal numbers (e.g. '-11', '0.215')."
+        ) from exc
     if basis == 0:
         raise ValueError("disclosed_basis must be non-zero.")
     if not Decimal("0") <= tax_rate < Decimal("1"):
-        raise ValueError("effective_tax_rate must be a fraction in [0, 1), e.g. 0.215 for 21.5%.")
+        raise ValueError(
+            "effective_tax_rate must be a fraction in [0, 1), e.g. 0.215 for 21.5%."
+        )
     if shares_m <= 0:
         raise ValueError("diluted_shares_m must be positive.")
 
@@ -1082,7 +1305,9 @@ def scale_disclosed_sensitivity(
 
 def compute_packet_hash(payload: dict[str, Any]) -> tuple[str, str]:
     """Compute canonical SHA-256 and 6-char confirmation code over deterministic analysis output."""
-    canonical = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    canonical = json.dumps(
+        payload, sort_keys=True, separators=(",", ":")
+    ).encode("utf-8")
     digest = hashlib.sha256(canonical).hexdigest()
     return digest, digest[:6].upper()
 
@@ -1098,7 +1323,9 @@ def analyze_book(
     """Run full deterministic portfolio shock, XBRL EPS conversion, and 3-hop graph analysis."""
     data = dataset or load_sample_book()
     if book_id not in data["books"]:
-        raise ValueError(f"Unknown book_id '{book_id}'. Available: {sorted(data['books'])}")
+        raise ValueError(
+            f"Unknown book_id '{book_id}'. Available: {sorted(data['books'])}"
+        )
     posture = data["metadata"]["source_posture"]
 
     scenario_meta: dict[str, Any] | None = None
@@ -1119,35 +1346,58 @@ def analyze_book(
     # Compute shocks across all bundled companies so upstream 2nd/3rd-order suppliers outside
     # the immediate portfolio subset also carry exact Decimal metrics.
     all_company_results: dict[str, dict[str, Any]] = {
-        ticker: compute_company_shock(comp, rate_dec, oil_dec, source_posture=posture)
+        ticker: compute_company_shock(
+            comp, rate_dec, oil_dec, source_posture=posture
+        )
         for ticker, comp in data["companies"].items()
     }
 
     holdings_results = [all_company_results[t] for t in tickers]
     total_pre_tax_m = sum(
-        (Decimal(r["scaled_impact"]["total_pre_tax_m"]) for r in holdings_results),
+        (
+            Decimal(r["scaled_impact"]["total_pre_tax_m"])
+            for r in holdings_results
+        ),
         Decimal("0"),
     )
     total_after_tax_m = sum(
         (Decimal(r["scaled_impact"]["after_tax_m"]) for r in holdings_results),
         Decimal("0"),
     )
-    extrapolation_count = sum(1 for r in holdings_results if r["extrapolation_warning"])
+    extrapolation_count = sum(
+        1 for r in holdings_results if r["extrapolation_warning"]
+    )
     direction_count = sum(1 for r in holdings_results if r["direction_warning"])
-    non_comparable_count = sum(1 for r in holdings_results if r["non_comparable_warning"])
+    non_comparable_count = sum(
+        1 for r in holdings_results if r["non_comparable_warning"]
+    )
 
     def book_sum(field: str) -> str:
         """Sum of one per-holding figure as shown, so the book figures add up from the holding rows."""
-        return q2(sum((Decimal(r["scaled_impact"][field]) for r in holdings_results), Decimal("0")))
+        return q2(
+            sum(
+                (Decimal(r["scaled_impact"][field]) for r in holdings_results),
+                Decimal("0"),
+            )
+        )
 
     # Which holdings stand behind each part of the totals. A holding with one factor stated and the other
     # estimated counts in both; a holding with no method for either factor adds nothing in this scenario.
-    methods = [(r["scaled_impact"]["rate_method"], r["scaled_impact"]["oil_method"]) for r in holdings_results]
+    methods = [
+        (r["scaled_impact"]["rate_method"], r["scaled_impact"]["oil_method"])
+        for r in holdings_results
+    ]
     stated_holdings = sum(1 for pair in methods if METHOD_STATED in pair)
-    estimated_holdings = sum(1 for pair in methods if any(m is not None and m != METHOD_STATED for m in pair))
+    estimated_holdings = sum(
+        1
+        for pair in methods
+        if any(m is not None and m != METHOD_STATED for m in pair)
+    )
     no_figure_holdings = sum(1 for pair in methods if pair == (None, None))
 
-    contagion = traverse_supply_chain_contagion(data, all_company_results, tickers)
+    contagion = traverse_supply_chain_contagion(
+        data, all_company_results, tickers
+    )
 
     core_summary = {
         "book_id": book_id,
@@ -1159,7 +1409,9 @@ def analyze_book(
                 if scenario_meta
                 else f"Custom Shock: Rates {rate_dec:+} bp · Oil {oil_dec:+}%"
             ),
-            "market_odds_pct": scenario_meta.get("market_odds_pct") if scenario_meta else None,
+            "market_odds_pct": scenario_meta.get("market_odds_pct")
+            if scenario_meta
+            else None,
             "rate_bps": str(rate_dec),
             "oil_pct": str(oil_dec),
         },
@@ -1197,9 +1449,15 @@ def analyze_book(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="FSI Capital Markets deterministic engine CLI")
-    parser.add_argument("--book", default="next27_flagship", help="Sample book ID")
-    parser.add_argument("--scenario", default="fed_up_50_oil_spike", help="Scenario ID")
+    parser = argparse.ArgumentParser(
+        description="FSI Capital Markets deterministic engine CLI"
+    )
+    parser.add_argument(
+        "--book", default="next27_flagship", help="Sample book ID"
+    )
+    parser.add_argument(
+        "--scenario", default="fed_up_50_oil_spike", help="Scenario ID"
+    )
     args = parser.parse_args()
 
     result = analyze_book(args.book, scenario_id=args.scenario)

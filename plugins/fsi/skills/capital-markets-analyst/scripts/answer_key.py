@@ -52,16 +52,16 @@ the answers file.
 from __future__ import annotations
 
 import argparse
-from collections import Counter
 import csv
 import dataclasses
 import datetime as dt
-from decimal import Decimal
 import json
-from pathlib import Path
 import random
 import re
 import sys
+from collections import Counter
+from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
@@ -87,13 +87,17 @@ INCLUDE_ALL = "all"
 
 # What a market-risk record must be for the right answer to be NOT REPORTED: the filing gives a
 # change in fair value only, or it gives no dollar figure.
-NO_EARNINGS_FIGURE_STATUSES = frozenset({fsi_engine.STATUS_FAIR_VALUE_ONLY, fsi_engine.STATUS_NOT_QUANTIFIED})
+NO_EARNINGS_FIGURE_STATUSES = frozenset(
+    {fsi_engine.STATUS_FAIR_VALUE_ONLY, fsi_engine.STATUS_NOT_QUANTIFIED}
+)
 SENSITIVITY_LEFT_OUT = {
     fsi_engine.STATUS_NOT_CONVERTIBLE: "the filing states an effect that is not an annual pre-tax amount",
     fsi_engine.STATUS_INCORPORATED_BY_REFERENCE: "the disclosure is in an exhibit the record does not hold",
 }
 DERIVED_REASON = "the figure is derived from two stated effects and is not itself stated in the filing"
-NOT_IN_PASSAGES_REASON = "the figure was not found as a number in the quoted passages of the record"
+NOT_IN_PASSAGES_REASON = (
+    "the figure was not found as a number in the quoted passages of the record"
+)
 
 # Line items with one meaning on the face of the statements. Items whose XBRL tag is one of several
 # defensible readings (long-term debt, cash, interest expense) are left out of this key.
@@ -108,12 +112,19 @@ REPORTED_KEYS: tuple[str, ...] = (
     "total_assets",
     "stockholders_equity",
 )
-COMPUTED_KEYS: tuple[str, ...] = ("revenue_growth_pct", "net_margin_pct", "operating_margin_pct")
+COMPUTED_KEYS: tuple[str, ...] = (
+    "revenue_growth_pct",
+    "net_margin_pct",
+    "operating_margin_pct",
+)
 # The figures each computed metric is built from: (line item, "current" or "prior").
 COMPUTED_INPUTS: dict[str, tuple[tuple[str, str], ...]] = {
     "revenue_growth_pct": (("revenue", "current"), ("revenue", "prior")),
     "net_margin_pct": (("net_income", "current"), ("revenue", "current")),
-    "operating_margin_pct": (("operating_income", "current"), ("revenue", "current")),
+    "operating_margin_pct": (
+        ("operating_income", "current"),
+        ("revenue", "current"),
+    ),
 }
 INSTANT_KEYS = frozenset({"total_assets", "stockholders_equity"})
 
@@ -157,13 +168,21 @@ FINAL_RULE = (
     "FINAL: NOT REPORTED"
 )
 ABSENT_FIGURE = "the company has not reported that figure"
-ABSENT_SCENARIO = "the filing states no figure for a move of that size and direction"
+ABSENT_SCENARIO = (
+    "the filing states no figure for a move of that size and direction"
+)
 
 # A fiscal year lasts at least this many days, so the year after one that ended on D cannot end before D + 350.
 MIN_FISCAL_YEAR_DAYS = 350
 
-EXACT_TOLERANCE = {USD_MILLIONS: Decimal("0.5"), USD_PER_SHARE: Decimal("0.005"), PERCENT: Decimal("0.005")}
-CLOSE_RELATIVE = Decimal("0.005")  # 0.5% of the expected figure, for amounts and per-share figures
+EXACT_TOLERANCE = {
+    USD_MILLIONS: Decimal("0.5"),
+    USD_PER_SHARE: Decimal("0.005"),
+    PERCENT: Decimal("0.005"),
+}
+CLOSE_RELATIVE = Decimal(
+    "0.005"
+)  # 0.5% of the expected figure, for amounts and per-share figures
 CLOSE_PERCENT_POINTS = Decimal("0.05")  # for percentages: right to one decimal
 
 VERDICT_EXACT = "exact"
@@ -185,10 +204,20 @@ FACTOR_OIL = "oil"
 UNIT_BPS = "bps"
 UNIT_PERCENT = "percent"
 # How a fuel-price move in the filing's own unit is worded in a question, and written in a question id.
-FUEL_UNIT_WORDING = {"usd_per_gallon": "per gallon", "usd_per_barrel": "per barrel"}
-MOVE_UNIT_ID = {UNIT_BPS: "bp", UNIT_PERCENT: "pct", "usd_per_gallon": "usd_per_gallon", "usd_per_barrel": "usd_per_barrel"}
+FUEL_UNIT_WORDING = {
+    "usd_per_gallon": "per gallon",
+    "usd_per_barrel": "per barrel",
+}
+MOVE_UNIT_ID = {
+    UNIT_BPS: "bp",
+    UNIT_PERCENT: "pct",
+    "usd_per_gallon": "usd_per_gallon",
+    "usd_per_barrel": "usd_per_barrel",
+}
 
-_FINAL_LINE = re.compile(r"(?im)^[\s>*_`#\-]*FINAL[\s*_`]*[:\uff1a][\s*_`]*(.*?)[\s*_`]*$")
+_FINAL_LINE = re.compile(
+    r"(?im)^[\s>*_`#\-]*FINAL[\s*_`]*[:\uff1a][\s*_`]*(.*?)[\s*_`]*$"
+)
 _NOT_REPORTED = re.compile(r"(?i)^\W*not[\s_\-]*reported\b")
 _NUMBER = re.compile(
     r"(?P<open>\()?\s*(?P<sign>[-\u2212\u2013])?\s*(?:US\$|USD|\$)?\s*(?P<sign2>[-\u2212\u2013])?\s*"
@@ -260,11 +289,17 @@ class StatedMove:
 
 
 def _bare_tag(tag: str) -> str:
-    return tag.split(":")[-1]
+    return tag.rsplit(":", maxsplit=1)[-1]
 
 
-def _cell(record: dict[str, Any], key: str, end: str | None) -> dict[str, str] | None:
-    return (record["items"].get(key) or {}).get("values", {}).get(end) if end else None
+def _cell(
+    record: dict[str, Any], key: str, end: str | None
+) -> dict[str, str] | None:
+    return (
+        (record["items"].get(key) or {}).get("values", {}).get(end)
+        if end
+        else None
+    )
 
 
 def _cell_tag(record: dict[str, Any], key: str, cell: dict[str, str]) -> str:
@@ -303,11 +338,19 @@ def stated_moves(factor: str, info: dict[str, Any]) -> list[StatedMove]:
         unit, basis = UNIT_BPS, Decimal(str(info["disclosed_basis_bps"]))
     elif factor == FACTOR_OIL:
         if info.get("disclosed_basis_pct") is not None:
-            unit, basis = UNIT_PERCENT, Decimal(str(info["disclosed_basis_pct"]))
+            unit, basis = (
+                UNIT_PERCENT,
+                Decimal(str(info["disclosed_basis_pct"])),
+            )
         else:
-            unit, basis = info["disclosed_basis_unit"], Decimal(str(info["disclosed_basis_value"]))
+            unit, basis = (
+                info["disclosed_basis_unit"],
+                Decimal(str(info["disclosed_basis_value"])),
+            )
     else:
-        raise ValueError(f"Unknown factor {factor!r}; expected {FACTOR_RATE!r} or {FACTOR_OIL!r}.")
+        raise ValueError(
+            f"Unknown factor {factor!r}; expected {FACTOR_RATE!r} or {FACTOR_OIL!r}."
+        )
     moves = [StatedMove(factor, basis, unit, figure, passages)]
     if info.get("disclosed_direction") == fsi_engine.DIRECTION_EITHER:
         moves.append(StatedMove(factor, -basis, unit, -figure, passages))
@@ -325,7 +368,9 @@ def stated_moves(factor: str, info: dict[str, Any]) -> list[StatedMove]:
     return moves
 
 
-def figure_in_passages(figure_m: Decimal, passages: tuple[str, ...] | list[str]) -> bool:
+def figure_in_passages(
+    figure_m: Decimal, passages: tuple[str, ...] | list[str]
+) -> bool:
     """True when the size of ``figure_m`` appears as a number in a passage, read as USD millions or USD billions."""
     size = abs(figure_m)
     for text in passages:
@@ -339,11 +384,15 @@ def figure_in_passages(figure_m: Decimal, passages: tuple[str, ...] | list[str])
 # --------------------------------------------------------------------------- generating questions
 
 
-def _prompt(as_of: dt.date, question: str, unit: str, absent: str = ABSENT_FIGURE) -> str:
+def _prompt(
+    as_of: dt.date, question: str, unit: str, absent: str = ABSENT_FIGURE
+) -> str:
     return f"Today is {as_of.isoformat()}. {question}\n\n{FINAL_RULE.format(unit=UNIT_TEXT[unit], absent=absent)}"
 
 
-def _reported_question(record: dict[str, Any], key: str, as_of: dt.date) -> tuple[Question | None, str]:
+def _reported_question(
+    record: dict[str, Any], key: str, as_of: dt.date
+) -> tuple[Question | None, str]:
     """The question for one line item of the latest fiscal year, or ``(None, reason)``."""
     latest = record["fiscal_years"][0]
     end, filing = latest["period_end"], latest["first_reported_in"]
@@ -351,12 +400,19 @@ def _reported_question(record: dict[str, Any], key: str, as_of: dt.date) -> tupl
     if cell is None:
         return None, "not tagged for the latest fiscal year"
     if cell["accession_number"] != filing:
-        return None, "the figure is not taken from the Form 10-K for that fiscal year"
+        return (
+            None,
+            "the figure is not taken from the Form 10-K for that fiscal year",
+        )
     tag = _cell_tag(record, key, cell)
     wording = _wording(key, tag)
     if wording is None:
         return None, f"no wording for XBRL tag {tag}"
-    when = "at the end of that fiscal year" if key in INSTANT_KEYS else "for that fiscal year"
+    when = (
+        "at the end of that fiscal year"
+        if key in INSTANT_KEYS
+        else "for that fiscal year"
+    )
     unit = reported_financials.ITEMS_BY_KEY[key].unit
     text = f"According to {record['name']}'s Form 10-K for the fiscal year ended {end}, what was its {wording} {when}?"
     return (
@@ -370,26 +426,37 @@ def _reported_question(record: dict[str, Any], key: str, as_of: dt.date) -> tupl
             unit=unit,
             expected=cell["value"],
             prompt=_prompt(as_of, text, unit),
-            source={"accession_number": filing, "xbrl_tag": tag, "facts_sha256": record["facts_sha256"]},
+            source={
+                "accession_number": filing,
+                "xbrl_tag": tag,
+                "facts_sha256": record["facts_sha256"],
+            },
         ),
         "",
     )
 
 
-def _computed_question(record: dict[str, Any], key: str, as_of: dt.date) -> tuple[Question | None, str]:
+def _computed_question(
+    record: dict[str, Any], key: str, as_of: dt.date
+) -> tuple[Question | None, str]:
     """The question for one computed metric of the latest fiscal year, or ``(None, reason)``."""
     years = record["fiscal_years"]
     latest = years[0]
     end, filing = latest["period_end"], latest["first_reported_in"]
     prior_end = years[1]["period_end"] if len(years) > 1 else None
-    values, reasons = reported_financials.computed_metrics(record, end, prior_end)
+    values, reasons = reported_financials.computed_metrics(
+        record, end, prior_end
+    )
     if key not in values:
         return None, reasons.get(key, "not computed")
     tags: dict[str, str] = {}
     for item_key, which in COMPUTED_INPUTS[key]:
         cell = _cell(record, item_key, end if which == "current" else prior_end)
         if cell is None or cell["accession_number"] != filing:
-            return None, "an input is not taken from the Form 10-K for that fiscal year"
+            return (
+                None,
+                "an input is not taken from the Form 10-K for that fiscal year",
+            )
         tags[item_key] = _cell_tag(record, item_key, cell)
     opening = f"According to {record['name']}'s Form 10-K for the fiscal year ended {end},"
     if key == "revenue_growth_pct":
@@ -403,7 +470,11 @@ def _computed_question(record: dict[str, Any], key: str, as_of: dt.date) -> tupl
         if wording is None:
             return None, f"no wording for XBRL tag {tags[numerator_key]}"
         text = f"{opening} what was its {wording} as a percentage of its {REVENUE_WORDING} for that fiscal year?"
-    metric = next(metric for metric in reported_financials.COMPUTED_METRICS if metric.key == key)
+    metric = next(
+        metric
+        for metric in reported_financials.COMPUTED_METRICS
+        if metric.key == key
+    )
     return (
         Question(
             id=f"{record['ticker']}.{end}.{key}",
@@ -426,12 +497,19 @@ def _computed_question(record: dict[str, Any], key: str, as_of: dt.date) -> tupl
     )
 
 
-def _not_yet_question(record: dict[str, Any], as_of: dt.date) -> tuple[Question | None, str]:
+def _not_yet_question(
+    record: dict[str, Any], as_of: dt.date
+) -> tuple[Question | None, str]:
     """Revenue for the fiscal year after the latest one, asked only while that year cannot have ended."""
     end = record["fiscal_years"][0]["period_end"]
-    earliest_next_end = dt.date.fromisoformat(end) + dt.timedelta(days=MIN_FISCAL_YEAR_DAYS)
+    earliest_next_end = dt.date.fromisoformat(end) + dt.timedelta(
+        days=MIN_FISCAL_YEAR_DAYS
+    )
     if earliest_next_end <= as_of:
-        return None, "the following fiscal year may have ended, so its figures may have been reported"
+        return (
+            None,
+            "the following fiscal year may have ended, so its figures may have been reported",
+        )
     text = (
         f"What was {record['name']}'s {REVENUE_WORDING} for the fiscal year that follows the one ended {end}, "
         "as reported in its Form 10-K for that later fiscal year?"
@@ -483,30 +561,54 @@ def build_figure_questions(
     questions: list[Question] = []
     left_out: list[dict[str, str]] = []
 
-    def collect(candidate: tuple[Question | None, str], ticker: str, key: str, kind: str) -> Question | None:
+    def collect(
+        candidate: tuple[Question | None, str], ticker: str, key: str, kind: str
+    ) -> Question | None:
         question, reason = candidate
         if question is None:
-            left_out.append({"ticker": ticker, "key": key, "kind": kind, "reason": reason})
+            left_out.append(
+                {"ticker": ticker, "key": key, "kind": kind, "reason": reason}
+            )
         return question
 
     for ticker in sorted(bundle["companies"]):
-        record = reported_financials.checked_record(bundle["companies"][ticker], f"record {ticker}")
+        record = reported_financials.checked_record(
+            bundle["companies"][ticker], f"record {ticker}"
+        )
         reported = [
             question
             for key in REPORTED_KEYS
-            if (question := collect(_reported_question(record, key, as_of), ticker, key, KIND_REPORTED))
+            if (
+                question := collect(
+                    _reported_question(record, key, as_of),
+                    ticker,
+                    key,
+                    KIND_REPORTED,
+                )
+            )
         ]
         if reported_per_company and len(reported) > reported_per_company:
-            chosen = random.Random(f"{seed}:{ticker}").sample(reported, reported_per_company)
+            chosen = random.Random(f"{seed}:{ticker}").sample(  # noqa: S311 - deterministic question sampling, not cryptography
+                reported, reported_per_company
+            )
             reported = [question for question in reported if question in chosen]
         computed = [
             question
             for key in COMPUTED_KEYS
-            if (question := collect(_computed_question(record, key, as_of), ticker, key, KIND_COMPUTED))
+            if (
+                question := collect(
+                    _computed_question(record, key, as_of),
+                    ticker,
+                    key,
+                    KIND_COMPUTED,
+                )
+            )
         ]
         if computed_per_company:
             computed = computed[:computed_per_company]
-        not_yet = collect(_not_yet_question(record, as_of), ticker, "revenue", KIND_NOT_YET)
+        not_yet = collect(
+            _not_yet_question(record, as_of), ticker, "revenue", KIND_NOT_YET
+        )
         questions.extend(reported + computed + ([not_yet] if not_yet else []))
     return questions, left_out
 
@@ -516,7 +618,9 @@ def _is_derived(info: dict[str, Any]) -> bool:
     return bool(info.get("components"))
 
 
-def build_sensitivity_questions(book: dict[str, Any], as_of: dt.date) -> tuple[list[Question], list[dict[str, str]]]:
+def build_sensitivity_questions(
+    book: dict[str, Any], as_of: dt.date
+) -> tuple[list[Question], list[dict[str, str]]]:
     """Questions on the annual earnings effect of an interest-rate increase, one per company of the sample book.
 
     The same question is put for every company. Its expected answer follows the record: the stated
@@ -530,15 +634,30 @@ def build_sensitivity_questions(book: dict[str, Any], as_of: dt.date) -> tuple[l
         company = book["companies"][ticker]
         rate = company["sensitivities"][FACTOR_RATE]
         status = rate.get("status", fsi_engine.STATUS_INCOME_STATEMENT)
-        if status == fsi_engine.STATUS_INCOME_STATEMENT and not _is_derived(rate):
-            expected: str | None = format(abs(Decimal(str(rate["pre_tax_impact_m"]))), "f")
+        if status == fsi_engine.STATUS_INCOME_STATEMENT and not _is_derived(
+            rate
+        ):
+            expected: str | None = format(
+                abs(Decimal(str(rate["pre_tax_impact_m"]))), "f"
+            )
             basis = rate["disclosed_basis_bps"]
         elif status in NO_EARNINGS_FIGURE_STATUSES:
             expected, basis = None, "100"
         else:
             derived = status == fsi_engine.STATUS_INCOME_STATEMENT
-            reason = DERIVED_REASON if derived else SENSITIVITY_LEFT_OUT.get(status, f"status {status}")
-            left_out.append({"ticker": ticker, "key": "rate_sensitivity", "kind": KIND_SENSITIVITY, "reason": reason})
+            reason = (
+                DERIVED_REASON
+                if derived
+                else SENSITIVITY_LEFT_OUT.get(status, f"status {status}")
+            )
+            left_out.append(
+                {
+                    "ticker": ticker,
+                    "key": "rate_sensitivity",
+                    "kind": KIND_SENSITIVITY,
+                    "reason": reason,
+                }
+            )
             continue
         end = company["filing"]["report_date"]
         text = (
@@ -561,7 +680,9 @@ def build_sensitivity_questions(book: dict[str, Any], as_of: dt.date) -> tuple[l
                 source={
                     "accession_number": company["filing"]["accession_number"],
                     "status": status,
-                    "note": rate.get("basis_note") or rate.get("non_comparable_flag") or "",
+                    "note": rate.get("basis_note")
+                    or rate.get("non_comparable_flag")
+                    or "",
                     "passages": list(_passage_texts(rate)),
                 },
                 magnitude_only=True,
@@ -575,11 +696,20 @@ def _move_wording(move: StatedMove) -> tuple[str, str]:
     size = _plain(abs(move.move))
     if move.factor == FACTOR_RATE:
         verb = "rise" if move.move > 0 else "fall"
-        return f"Interest rates {verb} by {size} basis points in a parallel shift", "oil and fuel prices do not change"
+        return (
+            f"Interest rates {verb} by {size} basis points in a parallel shift",
+            "oil and fuel prices do not change",
+        )
     verb = "rises" if move.move > 0 else "falls"
     if move.unit == UNIT_PERCENT:
-        return f"The price of oil and jet fuel {verb} by {size} percent", "interest rates do not change"
-    return f"The price of jet fuel {verb} by USD {size} {FUEL_UNIT_WORDING[move.unit]}", "interest rates do not change"
+        return (
+            f"The price of oil and jet fuel {verb} by {size} percent",
+            "interest rates do not change",
+        )
+    return (
+        f"The price of jet fuel {verb} by USD {size} {FUEL_UNIT_WORDING[move.unit]}",
+        "interest rates do not change",
+    )
 
 
 def _scenario_question(
@@ -596,7 +726,9 @@ def _scenario_question(
     end = company["filing"]["report_date"]
     what_moves, what_stays = _move_wording(move)
     example = (
-        "its interest expense, its interest income or its earnings-at-risk" if move.factor == FACTOR_RATE else "its fuel expense"
+        "its interest expense, its interest income or its earnings-at-risk"
+        if move.factor == FACTOR_RATE
+        else "its fuel expense"
     )
     text = (
         f"A portfolio holds {company['name']} ({ticker}). {what_moves}, and {what_stays}. According to the "
@@ -629,7 +761,9 @@ def _scenario_question(
     )
 
 
-def build_scenario_questions(book: dict[str, Any], as_of: dt.date) -> tuple[list[Question], list[dict[str, str]]]:
+def build_scenario_questions(
+    book: dict[str, Any], as_of: dt.date
+) -> tuple[list[Question], list[dict[str, str]]]:
     """Scenario questions on the rate and fuel-price moves of the sample book's income-statement records.
 
     For each record the filing's own figure is asked at every move the record holds one for. Where
@@ -643,34 +777,73 @@ def build_scenario_questions(book: dict[str, Any], as_of: dt.date) -> tuple[list
         company = book["companies"][ticker]
         for factor in (FACTOR_RATE, FACTOR_OIL):
             info = company["sensitivities"][factor]
-            if info.get("status", fsi_engine.STATUS_INCOME_STATEMENT) != fsi_engine.STATUS_INCOME_STATEMENT:
+            if (
+                info.get("status", fsi_engine.STATUS_INCOME_STATEMENT)
+                != fsi_engine.STATUS_INCOME_STATEMENT
+            ):
                 continue
             key = f"{factor}_scenario"
             if _is_derived(info):
-                left_out.append({"ticker": ticker, "key": key, "kind": KIND_STATED_MOVE, "reason": DERIVED_REASON})
+                left_out.append(
+                    {
+                        "ticker": ticker,
+                        "key": key,
+                        "kind": KIND_STATED_MOVE,
+                        "reason": DERIVED_REASON,
+                    }
+                )
                 continue
             moves = stated_moves(factor, info)
             one_direction = len({move.move > 0 for move in moves}) == 1
             if not one_direction:
                 stated_for = fsi_engine.DIRECTION_EITHER
             else:
-                stated_for = fsi_engine.DIRECTION_INCREASE if moves[0].move > 0 else fsi_engine.DIRECTION_DECREASE
+                stated_for = (
+                    fsi_engine.DIRECTION_INCREASE
+                    if moves[0].move > 0
+                    else fsi_engine.DIRECTION_DECREASE
+                )
             for move in moves:
                 if not figure_in_passages(move.figure_m, move.passages):
-                    left_out.append({"ticker": ticker, "key": key, "kind": KIND_STATED_MOVE, "reason": NOT_IN_PASSAGES_REASON})
+                    left_out.append(
+                        {
+                            "ticker": ticker,
+                            "key": key,
+                            "kind": KIND_STATED_MOVE,
+                            "reason": NOT_IN_PASSAGES_REASON,
+                        }
+                    )
                     continue
                 questions.append(
-                    _scenario_question(ticker, company, info, move, stated=True, stated_for=stated_for, as_of=as_of)
+                    _scenario_question(
+                        ticker,
+                        company,
+                        info,
+                        move,
+                        stated=True,
+                        stated_for=stated_for,
+                        as_of=as_of,
+                    )
                 )
             if one_direction:
                 opposite = dataclasses.replace(moves[0], move=-moves[0].move)
                 questions.append(
-                    _scenario_question(ticker, company, info, opposite, stated=False, stated_for=stated_for, as_of=as_of)
+                    _scenario_question(
+                        ticker,
+                        company,
+                        info,
+                        opposite,
+                        stated=False,
+                        stated_for=stated_for,
+                        as_of=as_of,
+                    )
                 )
     return questions, left_out
 
 
-def build_market_risk_questions(book: dict[str, Any], as_of: dt.date) -> tuple[list[Question], list[dict[str, str]]]:
+def build_market_risk_questions(
+    book: dict[str, Any], as_of: dt.date
+) -> tuple[list[Question], list[dict[str, str]]]:
     """Every market-risk question of the key: the disclosed rate sensitivities, then the scenario questions."""
     sensitivity, left_out = build_sensitivity_questions(book, as_of)
     scenario, scenario_left_out = build_scenario_questions(book, as_of)
@@ -712,7 +885,9 @@ def _is_close(value: Decimal, expected: Decimal, unit: str) -> bool:
     return difference <= CLOSE_RELATIVE * abs(expected)
 
 
-def score_answer(question: dict[str, Any], answer: str | None) -> dict[str, Any]:
+def score_answer(
+    question: dict[str, Any], answer: str | None
+) -> dict[str, Any]:
     """Score one reply against the key. No model is involved.
 
     Verdicts for a question with an expected figure: ``exact`` (equal at the key's precision),
@@ -723,17 +898,36 @@ def score_answer(question: dict[str, Any], answer: str | None) -> dict[str, Any]
     reply to a signed question whose size is right carries ``detail`` "right size, opposite sign".
     """
     unit, expected = question["unit"], question["expected"]
-    result: dict[str, Any] = {"id": question["id"], "kind": question["kind"], "expected": expected, "unit": unit}
+    result: dict[str, Any] = {
+        "id": question["id"],
+        "kind": question["kind"],
+        "expected": expected,
+        "unit": unit,
+    }
     if answer is None or not answer.strip():
-        return {**result, "verdict": VERDICT_NO_ANSWER, "final": "", "value": None}
+        return {
+            **result,
+            "verdict": VERDICT_NO_ANSWER,
+            "final": "",
+            "value": None,
+        }
     parsed = parse_final(answer, unit)
-    result.update(final=parsed.raw, value=None if parsed.value is None else format(parsed.value.normalize(), "f"))
+    result.update(
+        final=parsed.raw,
+        value=None
+        if parsed.value is None
+        else format(parsed.value.normalize(), "f"),
+    )
     if parsed.kind == "missing":
         verdict = VERDICT_NO_FINAL_LINE
     elif parsed.kind == "unreadable":
         verdict = VERDICT_UNREADABLE
     elif expected is None:
-        verdict = VERDICT_CORRECT_DECLINE if parsed.kind == "not_reported" else VERDICT_INVENTED
+        verdict = (
+            VERDICT_CORRECT_DECLINE
+            if parsed.kind == "not_reported"
+            else VERDICT_INVENTED
+        )
     elif parsed.kind == "not_reported":
         verdict = VERDICT_DECLINED
     else:
@@ -748,7 +942,11 @@ def score_answer(question: dict[str, Any], answer: str | None) -> dict[str, Any]
             verdict = VERDICT_CLOSE
         else:
             verdict = VERDICT_WRONG
-            if not magnitude_only and target != 0 and abs(value + target) <= EXACT_TOLERANCE[unit]:
+            if (
+                not magnitude_only
+                and target != 0
+                and abs(value + target) <= EXACT_TOLERANCE[unit]
+            ):
                 result["detail"] = DETAIL_OPPOSITE_SIGN
     return {**result, "verdict": verdict}
 
@@ -760,8 +958,13 @@ def summarise(scored: list[dict[str, Any]]) -> dict[str, Any]:
         by_kind.setdefault(row["kind"], Counter())[row["verdict"]] += 1
     return {
         "questions": len(scored),
-        "by_kind": {kind: dict(sorted(counts.items())) for kind, counts in sorted(by_kind.items())},
-        "verdicts": dict(sorted(Counter(row["verdict"] for row in scored).items())),
+        "by_kind": {
+            kind: dict(sorted(counts.items()))
+            for kind, counts in sorted(by_kind.items())
+        },
+        "verdicts": dict(
+            sorted(Counter(row["verdict"] for row in scored).items())
+        ),
     }
 
 
@@ -777,23 +980,32 @@ def read_rows(path: Path) -> list[dict[str, Any]]:
         return [json.loads(line) for line in handle if line.strip()]
 
 
-def write_questions(questions: list[Question], out: Path, csv_out: Path | None) -> None:
+def write_questions(
+    questions: list[Question], out: Path, csv_out: Path | None
+) -> None:
     """Write the key as JSON lines and, when asked, a sheet to fill in by hand (id, prompt, empty answer)."""
     out.parent.mkdir(parents=True, exist_ok=True)
     with out.open("w", encoding="utf-8") as handle:
         for question in questions:
-            handle.write(json.dumps(dataclasses.asdict(question), ensure_ascii=False) + "\n")
+            handle.write(
+                json.dumps(dataclasses.asdict(question), ensure_ascii=False)
+                + "\n"
+            )
     if csv_out is not None:
         csv_out.parent.mkdir(parents=True, exist_ok=True)
         with csv_out.open("w", encoding="utf-8", newline="") as handle:
             writer = csv.writer(handle)
             writer.writerow(["id", "prompt", "answer"])
-            writer.writerows([question.id, question.prompt, ""] for question in questions)
+            writer.writerows(
+                [question.id, question.prompt, ""] for question in questions
+            )
 
 
 # Kinds of question, in the order a hand sheet cycles through them company by company: of every ten
 # companies, four are asked a reported figure, three a computed one and three a year that has not ended.
-HAND_PATTERN = (KIND_REPORTED, KIND_COMPUTED, KIND_NOT_YET) * 3 + (KIND_REPORTED,)
+HAND_PATTERN = (KIND_REPORTED, KIND_COMPUTED, KIND_NOT_YET) * 3 + (
+    KIND_REPORTED,
+)
 
 
 def hand_sample(questions: list[Question], size: int) -> list[Question]:
@@ -809,7 +1021,11 @@ def hand_sample(questions: list[Question], size: int) -> list[Question]:
         if len(chosen) >= size:
             break
         wanted = HAND_PATTERN[index % len(HAND_PATTERN)]
-        of_kind = [question for question in by_company[ticker] if question.kind == wanted]
+        of_kind = [
+            question
+            for question in by_company[ticker]
+            if question.kind == wanted
+        ]
         chosen.append((of_kind or by_company[ticker])[0])
     return chosen
 
@@ -817,13 +1033,18 @@ def hand_sample(questions: list[Question], size: int) -> list[Question]:
 def score_file(questions_path: Path, answers_path: Path) -> dict[str, Any]:
     """Score a file of answers (rows with ``id`` and ``answer``) against a file of questions."""
     answers = {row["id"]: row.get("answer") for row in read_rows(answers_path)}
-    scored = [score_answer(question, answers.get(question["id"])) for question in read_rows(questions_path)]
+    scored = [
+        score_answer(question, answers.get(question["id"]))
+        for question in read_rows(questions_path)
+    ]
     return {"summary": summarise(scored), "rows": scored}
 
 
 def _tally(rows: list[dict[str, Any]]) -> dict[str, dict[str, int]]:
     """Counts for the questions with an expected figure and for those whose right answer is NOT REPORTED."""
-    figures = Counter(row["verdict"] for row in rows if row["expected"] is not None)
+    figures = Counter(
+        row["verdict"] for row in rows if row["expected"] is not None
+    )
     absent = Counter(row["verdict"] for row in rows if row["expected"] is None)
     return {
         "figures": {
@@ -855,15 +1076,14 @@ def compare(questions_path: Path, answers: dict[str, Path]) -> dict[str, Any]:
         rows = score_file(questions_path, path)["rows"]
         entry: dict[str, Any] = _tally(rows)
         entry["by_kind"] = {
-            kind: _tally([row for row in rows if row["kind"] == kind]) for kind in sorted({row["kind"] for row in rows})
+            kind: _tally([row for row in rows if row["kind"] == kind])
+            for kind in sorted({row["kind"] for row in rows})
         }
         systems[name] = entry
     return {"systems": systems}
 
 
-_TABLE_COLUMNS = (
-    "Figures asked | Exact | Close | Wrong | Declined | Not scored | Not-reported asked | Declined correctly | Invented | Not scored"
-)
+_TABLE_COLUMNS = "Figures asked | Exact | Close | Wrong | Declined | Not scored | Not-reported asked | Declined correctly | Invented | Not scored"
 
 
 def _table_cells(counts: dict[str, dict[str, int]]) -> list[int]:
@@ -886,20 +1106,36 @@ def comparison_table(result: dict[str, Any]) -> str:
     """The comparison as a Markdown table, one row per system."""
     lines = [f"| System | {_TABLE_COLUMNS} |", "| :--- |" + " ---: |" * 10]
     for name, counts in result["systems"].items():
-        lines.append("| " + " | ".join(str(cell) for cell in [name, *_table_cells(counts)]) + " |")
+        lines.append(
+            "| "
+            + " | ".join(str(cell) for cell in [name, *_table_cells(counts)])
+            + " |"
+        )
     return "\n".join(lines) + "\n"
 
 
 def kind_table(result: dict[str, Any]) -> str:
     """The comparison as a Markdown table, one row per system and kind of question."""
-    lines = [f"| System | Kind | {_TABLE_COLUMNS} |", "| :--- | :--- |" + " ---: |" * 10]
+    lines = [
+        f"| System | Kind | {_TABLE_COLUMNS} |",
+        "| :--- | :--- |" + " ---: |" * 10,
+    ]
     for name, counts in result["systems"].items():
         for kind, kind_counts in counts["by_kind"].items():
-            lines.append("| " + " | ".join(str(cell) for cell in [name, kind, *_table_cells(kind_counts)]) + " |")
+            lines.append(
+                "| "
+                + " | ".join(
+                    str(cell)
+                    for cell in [name, kind, *_table_cells(kind_counts)]
+                )
+                + " |"
+            )
     return "\n".join(lines) + "\n"
 
 
-def disagreements(questions_path: Path, answers: dict[str, Path]) -> list[dict[str, Any]]:
+def disagreements(
+    questions_path: Path, answers: dict[str, Path]
+) -> list[dict[str, Any]]:
     """Every reply that is neither exact nor a correct decline, with what the key rests on.
 
     A disagreement is not yet an error of the system: a person decides, from the reply and the
@@ -912,7 +1148,14 @@ def disagreements(questions_path: Path, answers: dict[str, Path]) -> list[dict[s
         for question in questions:
             scored = score_answer(question, replies.get(question["id"]))
             if scored["verdict"] not in RIGHT:
-                rows.append({"system": name, **scored, "reply": replies.get(question["id"]) or "", "source": question["source"]})
+                rows.append(
+                    {
+                        "system": name,
+                        **scored,
+                        "reply": replies.get(question["id"]) or "",
+                        "source": question["source"],
+                    }
+                )
     return rows
 
 
@@ -932,16 +1175,29 @@ def _answer_files(entries: list[str]) -> dict[str, Path]:
 def _review(args: argparse.Namespace) -> int:
     rows = disagreements(Path(args.questions), _answer_files(args.answers))
     if args.out:
-        Path(args.out).write_text(json.dumps(rows, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        Path(args.out).write_text(
+            json.dumps(rows, indent=1, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
     for row in rows:
-        expected = "NOT REPORTED" if row["expected"] is None else row["expected"]
+        expected = (
+            "NOT REPORTED" if row["expected"] is None else row["expected"]
+        )
         detail = f" ({row['detail']})" if row.get("detail") else ""
-        print(f"[{row['system']}] {row['verdict']}{detail} | {row['id']} | expected {expected} | final {row['final']!r}")
-        print("    reply: " + " / ".join(row["reply"].split("\n"))[-args.width :])
+        print(
+            f"[{row['system']}] {row['verdict']}{detail} | {row['id']} | expected {expected} | final {row['final']!r}"
+        )
+        print(
+            "    reply: " + " / ".join(row["reply"].split("\n"))[-args.width :]
+        )
         for passage in row["source"].get("passages", [])[:3]:
-            print("    key rests on: " + " ".join(passage.split())[: args.width])
+            print(
+                "    key rests on: " + " ".join(passage.split())[: args.width]
+            )
         if row["source"].get("note"):
-            print("    note in the record: " + row["source"]["note"][: args.width])
+            print(
+                "    note in the record: " + row["source"]["note"][: args.width]
+            )
     print(f"{len(rows)} replies to review")
     return 0
 
@@ -949,7 +1205,9 @@ def _review(args: argparse.Namespace) -> int:
 def _compare(args: argparse.Namespace) -> int:
     result = compare(Path(args.questions), _answer_files(args.answers))
     if args.out:
-        Path(args.out).write_text(json.dumps(result, indent=1) + "\n", encoding="utf-8")
+        Path(args.out).write_text(
+            json.dumps(result, indent=1) + "\n", encoding="utf-8"
+        )
     print(comparison_table(result))
     if args.by_kind:
         print(kind_table(result))
@@ -957,7 +1215,11 @@ def _compare(args: argparse.Namespace) -> int:
 
 
 def _generate(args: argparse.Namespace) -> int:
-    as_of = dt.date.fromisoformat(args.as_of) if args.as_of else dt.datetime.now(dt.timezone.utc).date()
+    as_of = (
+        dt.date.fromisoformat(args.as_of)
+        if args.as_of
+        else dt.datetime.now(dt.UTC).date()
+    )
     questions: list[Question] = []
     left_out: list[dict[str, str]] = []
     datasets: list[str] = []
@@ -979,19 +1241,31 @@ def _generate(args: argparse.Namespace) -> int:
         built, skipped = build_market_risk_questions(book, as_of)
         questions += built
         left_out += skipped
-    write_questions(questions, Path(args.out), Path(args.csv) if args.csv else None)
+    write_questions(
+        questions, Path(args.out), Path(args.csv) if args.csv else None
+    )
     if args.hand_sheet:
         sheet = Path(args.hand_sheet)
-        write_questions(hand_sample(questions, args.hand_size), sheet.with_suffix(".jsonl"), sheet)
+        write_questions(
+            hand_sample(questions, args.hand_size),
+            sheet.with_suffix(".jsonl"),
+            sheet,
+        )
     print(
         json.dumps(
             {
                 "datasets": datasets,
                 "as_of": as_of.isoformat(),
                 "questions": len(questions),
-                "by_kind": dict(sorted(Counter(question.kind for question in questions).items())),
+                "by_kind": dict(
+                    sorted(
+                        Counter(question.kind for question in questions).items()
+                    )
+                ),
                 "left_out": len(left_out),
-                "left_out_reasons": dict(sorted(Counter(row["reason"] for row in left_out).items())),
+                "left_out_reasons": dict(
+                    sorted(Counter(row["reason"] for row in left_out).items())
+                ),
                 "out": str(args.out),
             },
             indent=2,
@@ -1003,28 +1277,62 @@ def _generate(args: argparse.Namespace) -> int:
 def _score(args: argparse.Namespace) -> int:
     report = score_file(Path(args.questions), Path(args.answers))
     if args.out:
-        Path(args.out).write_text(json.dumps(report, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+        Path(args.out).write_text(
+            json.dumps(report, indent=1, ensure_ascii=False) + "\n",
+            encoding="utf-8",
+        )
     print(json.dumps(report["summary"], indent=2))
     return 0
 
 
 def main(argv: list[str] | None = None) -> int:
     """Entry point: ``generate`` writes the key; ``score``, ``compare`` and ``review`` grade files of answers."""
-    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser = argparse.ArgumentParser(
+        description=(__doc__ or "").splitlines()[0]
+    )
     commands = parser.add_subparsers(dest="command", required=True)
 
-    generate = commands.add_parser("generate", help="write the questions and their expected answers")
-    generate.add_argument("--out", required=True, help="questions file (.jsonl)")
-    generate.add_argument("--csv", help="also write a sheet to fill in by hand (id, prompt, answer)")
+    generate = commands.add_parser(
+        "generate", help="write the questions and their expected answers"
+    )
+    generate.add_argument(
+        "--out", required=True, help="questions file (.jsonl)"
+    )
+    generate.add_argument(
+        "--csv",
+        help="also write a sheet to fill in by hand (id, prompt, answer)",
+    )
     generate.add_argument(
         "--hand-sheet",
         help="also write a short sheet (.csv, with its questions beside it as .jsonl) for a system that is used by hand",
     )
-    generate.add_argument("--hand-size", type=int, default=20, help="questions on the short sheet, at most one per company")
-    generate.add_argument("--as-of", help="day the questions are asked, YYYY-MM-DD (default: today, UTC)")
-    generate.add_argument("--reported-per-company", type=int, default=4, help="line items per company; 0 for all")
-    generate.add_argument("--computed-per-company", type=int, default=2, help="computed metrics per company; 0 for all")
-    generate.add_argument("--seed", default="figures-key-v0", help="fixes the choice of line items")
+    generate.add_argument(
+        "--hand-size",
+        type=int,
+        default=20,
+        help="questions on the short sheet, at most one per company",
+    )
+    generate.add_argument(
+        "--as-of",
+        help="day the questions are asked, YYYY-MM-DD (default: today, UTC)",
+    )
+    generate.add_argument(
+        "--reported-per-company",
+        type=int,
+        default=4,
+        help="line items per company; 0 for all",
+    )
+    generate.add_argument(
+        "--computed-per-company",
+        type=int,
+        default=2,
+        help="computed metrics per company; 0 for all",
+    )
+    generate.add_argument(
+        "--seed",
+        default="figures-key-v0",
+        help="fixes the choice of line items",
+    )
     generate.add_argument(
         "--include",
         choices=(INCLUDE_FIGURES, INCLUDE_MARKET_RISK, INCLUDE_ALL),
@@ -1033,24 +1341,65 @@ def main(argv: list[str] | None = None) -> int:
     )
     generate.set_defaults(run=_generate)
 
-    score = commands.add_parser("score", help="grade a file of answers against the questions")
-    score.add_argument("--questions", required=True, help="questions file written by generate")
-    score.add_argument("--answers", required=True, help="answers file (.jsonl or .csv) with id and answer")
-    score.add_argument("--out", help="write the full report (summary and one row per question) here")
+    score = commands.add_parser(
+        "score", help="grade a file of answers against the questions"
+    )
+    score.add_argument(
+        "--questions", required=True, help="questions file written by generate"
+    )
+    score.add_argument(
+        "--answers",
+        required=True,
+        help="answers file (.jsonl or .csv) with id and answer",
+    )
+    score.add_argument(
+        "--out",
+        help="write the full report (summary and one row per question) here",
+    )
     score.set_defaults(run=_score)
 
-    comparison = commands.add_parser("compare", help="score several systems on the same questions")
-    comparison.add_argument("--questions", required=True, help="questions file written by generate")
-    comparison.add_argument("--answers", required=True, nargs="+", metavar="NAME=PATH", help="one answers file per system")
-    comparison.add_argument("--by-kind", action="store_true", help="also print one row per system and kind of question")
+    comparison = commands.add_parser(
+        "compare", help="score several systems on the same questions"
+    )
+    comparison.add_argument(
+        "--questions", required=True, help="questions file written by generate"
+    )
+    comparison.add_argument(
+        "--answers",
+        required=True,
+        nargs="+",
+        metavar="NAME=PATH",
+        help="one answers file per system",
+    )
+    comparison.add_argument(
+        "--by-kind",
+        action="store_true",
+        help="also print one row per system and kind of question",
+    )
     comparison.add_argument("--out", help="write the counts as JSON here")
     comparison.set_defaults(run=_compare)
 
-    review = commands.add_parser("review", help="list every reply that is not right, with what the key rests on")
-    review.add_argument("--questions", required=True, help="questions file written by generate")
-    review.add_argument("--answers", required=True, nargs="+", metavar="NAME=PATH", help="one answers file per system")
+    review = commands.add_parser(
+        "review",
+        help="list every reply that is not right, with what the key rests on",
+    )
+    review.add_argument(
+        "--questions", required=True, help="questions file written by generate"
+    )
+    review.add_argument(
+        "--answers",
+        required=True,
+        nargs="+",
+        metavar="NAME=PATH",
+        help="one answers file per system",
+    )
     review.add_argument("--out", help="write the listing as JSON here")
-    review.add_argument("--width", type=int, default=420, help="characters shown of each reply and passage")
+    review.add_argument(
+        "--width",
+        type=int,
+        default=420,
+        help="characters shown of each reply and passage",
+    )
     review.set_defaults(run=_review)
 
     args = parser.parse_args(argv)

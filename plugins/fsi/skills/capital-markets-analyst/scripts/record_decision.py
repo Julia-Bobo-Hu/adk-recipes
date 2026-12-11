@@ -11,9 +11,9 @@ verdict of that run decides what kind of sign-off is possible:
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 import hashlib
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
@@ -45,26 +45,40 @@ def format_iap_safe_url(url: str, corp_account_email: str | None = None) -> str:
 def _last_ledger_hash(ledger_file: Path) -> str:
     if not ledger_file.exists():
         return "GENESIS"
-    lines = [ln for ln in ledger_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    lines = [
+        ln
+        for ln in ledger_file.read_text(encoding="utf-8").splitlines()
+        if ln.strip()
+    ]
     if not lines:
         return "GENESIS"
     last_entry = json.loads(lines[-1])
     return str(last_entry["record_hash"])
 
 
-def read_ledger_entries(ledger_dir: Path | None = None) -> dict[str, list[dict[str, Any]]]:
+def read_ledger_entries(
+    ledger_dir: Path | None = None,
+) -> dict[str, list[dict[str, Any]]]:
     """Return both approved hash-chained ledger entries and logged refusals."""
     target_dir = ledger_dir or DEFAULT_LEDGER_DIR
     ledger_file = target_dir / "decision_ledger.jsonl"
     refusals_file = target_dir / "refusals.jsonl"
 
     approvals = (
-        [json.loads(ln) for ln in ledger_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        [
+            json.loads(ln)
+            for ln in ledger_file.read_text(encoding="utf-8").splitlines()
+            if ln.strip()
+        ]
         if ledger_file.exists()
         else []
     )
     refusals = (
-        [json.loads(ln) for ln in refusals_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+        [
+            json.loads(ln)
+            for ln in refusals_file.read_text(encoding="utf-8").splitlines()
+            if ln.strip()
+        ]
         if refusals_file.exists()
         else []
     )
@@ -88,11 +102,20 @@ def assess_eval_evidence(
     run_id = str(eval_evidence.get("run_id", "")).strip()
     verdict = str(eval_evidence.get("verdict", "")).strip()
     if not run_id:
-        return "EVAL_EVIDENCE_INVALID: the evaluation evidence has no run_id.", None
+        return (
+            "EVAL_EVIDENCE_INVALID: the evaluation evidence has no run_id.",
+            None,
+        )
     if verdict == VERDICT_BLOCKED:
-        return f"EVAL_GATE_FAILED: evaluation run {run_id} has at least one failing gate.", None
+        return (
+            f"EVAL_GATE_FAILED: evaluation run {run_id} has at least one failing gate.",
+            None,
+        )
     if verdict == VERDICT_INCOMPLETE:
-        return f"EVAL_INCOMPLETE: evaluation run {run_id} did not run every required check.", None
+        return (
+            f"EVAL_INCOMPLETE: evaluation run {run_id} did not run every required check.",
+            None,
+        )
     if verdict == VERDICT_DETERMINISTIC_ONLY:
         if require_live_eval:
             return (
@@ -103,7 +126,10 @@ def assess_eval_evidence(
         return None, SIGNOFF_KIND_PRACTICE
     if verdict == VERDICT_RELEASE_ELIGIBLE:
         return None, SIGNOFF_KIND_RELEASE
-    return f"EVAL_EVIDENCE_INVALID: unknown evaluation verdict {verdict!r}.", None
+    return (
+        f"EVAL_EVIDENCE_INVALID: unknown evaluation verdict {verdict!r}.",
+        None,
+    )
 
 
 def record_signoff(
@@ -130,7 +156,7 @@ def record_signoff(
     ledger_file = target_dir / "decision_ledger.jsonl"
     refusals_file = target_dir / "refusals.jsonl"
 
-    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    now_utc = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     expected_code6 = packet_sha256[:6].upper()
     expected_phrase = f"APPROVE {expected_code6}"
 
@@ -145,11 +171,20 @@ def record_signoff(
         "eval_verdict": str(evidence.get("verdict", "")),
     }
 
-    refusal_reason, signoff_kind = assess_eval_evidence(eval_evidence, require_live_eval=require_live_eval)
+    refusal_reason, signoff_kind = assess_eval_evidence(
+        eval_evidence, require_live_eval=require_live_eval
+    )
     if refusal_reason is None:
         if not packet_sha256.strip():
-            refusal_reason = "MISSING_PACKET_HASH: there is no analysis packet to sign."
-        elif not maker_norm or "@" not in maker_norm or not signer_norm or "@" not in signer_norm:
+            refusal_reason = (
+                "MISSING_PACKET_HASH: there is no analysis packet to sign."
+            )
+        elif (
+            not maker_norm
+            or "@" not in maker_norm
+            or not signer_norm
+            or "@" not in signer_norm
+        ):
             refusal_reason = "INVALID_IDENTITY: Both maker_email and signer_email must be valid emails."
         elif dual_control and maker_norm == signer_norm:
             refusal_reason = (
@@ -159,9 +194,7 @@ def record_signoff(
         elif not reason_norm:
             refusal_reason = "MISSING_REASON_CODE: Explicit supervisory reason_code is required."
         elif confirm_norm != expected_phrase:
-            refusal_reason = (
-                f"HASH_CONFIRMATION_MISMATCH: Expected '{expected_phrase}', received '{confirmation_text.strip()}'."
-            )
+            refusal_reason = f"HASH_CONFIRMATION_MISMATCH: Expected '{expected_phrase}', received '{confirmation_text.strip()}'."
         elif not fsi_engine.enforce_non_advisory_guardrail(notes)["allowed"]:
             refusal_reason = "PROHIBITED_ADVISORY_LANGUAGE: Reviewer notes cannot contain buy/sell/hold advice."
 
@@ -197,7 +230,9 @@ def record_signoff(
         **eval_fields,
     }
     record_hash = hashlib.sha256(
-        json.dumps(unsigned_record, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        json.dumps(
+            unsigned_record, sort_keys=True, separators=(",", ":")
+        ).encode("utf-8")
     ).hexdigest()
     signed_record = {**unsigned_record, "record_hash": record_hash}
 

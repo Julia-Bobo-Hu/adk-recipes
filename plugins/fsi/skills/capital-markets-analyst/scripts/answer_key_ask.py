@@ -25,10 +25,10 @@ import asyncio
 import concurrent.futures
 import json
 import os
-from pathlib import Path
 import sys
 import threading
 import time
+from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
@@ -54,14 +54,20 @@ APP_NAME = "answer_key"
 DEFAULT_TIMEOUT_S = 180
 
 
-def load_pending(questions_path: Path, out_path: Path, limit: int) -> list[dict[str, Any]]:
+def load_pending(
+    questions_path: Path, out_path: Path, limit: int
+) -> list[dict[str, Any]]:
     """Questions still to ask. Rows of an earlier run that ended in an error are dropped and asked again."""
     questions = answer_key.read_rows(questions_path)
     if limit:
         questions = questions[:limit]
     kept: list[dict[str, Any]] = []
     if out_path.is_file():
-        kept = [row for row in answer_key.read_rows(out_path) if not row.get("error")]
+        kept = [
+            row
+            for row in answer_key.read_rows(out_path)
+            if not row.get("error")
+        ]
         with out_path.open("w", encoding="utf-8") as handle:
             for row in kept:
                 handle.write(json.dumps(row, ensure_ascii=False) + "\n")
@@ -87,32 +93,63 @@ def _reply_text(response: Any) -> str:
     candidates = response.candidates or []
     if not candidates or candidates[0].content is None:
         return ""
-    return "".join(part.text or "" for part in (candidates[0].content.parts or []) if not getattr(part, "thought", False))
+    return "".join(
+        part.text or ""
+        for part in (candidates[0].content.parts or [])
+        if not getattr(part, "thought", False)
+    )
 
 
 def _search_record(response: Any) -> dict[str, Any]:
     """Which searches the model ran and which sites it was given, when grounding was used."""
     candidates = response.candidates or []
-    metadata = getattr(candidates[0], "grounding_metadata", None) if candidates else None
+    metadata = (
+        getattr(candidates[0], "grounding_metadata", None)
+        if candidates
+        else None
+    )
     if metadata is None:
         return {"queries": [], "sources": 0, "sites": []}
     chunks = getattr(metadata, "grounding_chunks", None) or []
     sites: list[str] = []
     for chunk in chunks:
         web = getattr(chunk, "web", None)
-        label = (getattr(web, "title", None) or urlparse(getattr(web, "uri", "") or "").netloc) if web else ""
+        label = (
+            (
+                getattr(web, "title", None)
+                or urlparse(getattr(web, "uri", "") or "").netloc
+            )
+            if web
+            else ""
+        )
         if label and label not in sites:
             sites.append(label)
-    return {"queries": list(getattr(metadata, "web_search_queries", None) or []), "sources": len(chunks), "sites": sites[:8]}
+    return {
+        "queries": list(getattr(metadata, "web_search_queries", None) or []),
+        "sources": len(chunks),
+        "sites": sites[:8],
+    }
 
 
 def _usage(response: Any) -> dict[str, int | None]:
     usage = getattr(response, "usage_metadata", None)
-    names = ("prompt_token_count", "candidates_token_count", "thoughts_token_count", "total_token_count")
+    names = (
+        "prompt_token_count",
+        "candidates_token_count",
+        "thoughts_token_count",
+        "total_token_count",
+    )
     return {name: getattr(usage, name, None) for name in names}
 
 
-def ask_model(client: Any, model: str, prompt: str, *, search: bool, timeout_s: int = DEFAULT_TIMEOUT_S) -> dict[str, Any]:
+def ask_model(
+    client: Any,
+    model: str,
+    prompt: str,
+    *,
+    search: bool,
+    timeout_s: int = DEFAULT_TIMEOUT_S,
+) -> dict[str, Any]:
     """One model call, retried on transient failures. Never raises: a final failure is returned in ``error``.
 
     Args:
@@ -122,13 +159,17 @@ def ask_model(client: Any, model: str, prompt: str, *, search: bool, timeout_s: 
         search: Whether the model may use Google Search grounding.
         timeout_s: Seconds one attempt may take (clamped to 45 s per attempt).
     """
-    from google.genai import types  # noqa: PLC0415 - only needed when a model is called
+    from google.genai import (
+        types,
+    )
 
     attempt_timeout_s = min(timeout_s, 45)
     config = types.GenerateContentConfig(
         temperature=0,
         system_instruction=SYSTEM_INSTRUCTION,
-        tools=[types.Tool(google_search=types.GoogleSearch())] if search else None,
+        tools=[types.Tool(google_search=types.GoogleSearch())]
+        if search
+        else None,
         # In milliseconds. Without it one request that never returns would stall the whole run.
         http_options=types.HttpOptions(
             timeout=attempt_timeout_s * 1000,
@@ -139,7 +180,9 @@ def ask_model(client: Any, model: str, prompt: str, *, search: bool, timeout_s: 
     started = time.monotonic()
     try:
         response, _ = llm_retry.call_with_retry(
-            lambda: client.models.generate_content(model=model, contents=prompt, config=config),
+            lambda: client.models.generate_content(
+                model=model, contents=prompt, config=config
+            ),
             max_attempts=ATTEMPTS,
             sleep_fn=time.sleep,
             stats=stats,
@@ -153,7 +196,7 @@ def ask_model(client: Any, model: str, prompt: str, *, search: bool, timeout_s: 
             "search": _search_record(response),
             "error": "",
         }
-    except Exception as exc:  # noqa: BLE001 - final failure is recorded in the row
+    except Exception as exc:
         return {
             "answer": "",
             "latency_s": None,
@@ -164,7 +207,12 @@ def ask_model(client: Any, model: str, prompt: str, *, search: bool, timeout_s: 
         }
 
 
-def run_model(args: argparse.Namespace, pending: list[dict[str, Any]], sink: Sink, client: Any | None = None) -> None:
+def run_model(
+    args: argparse.Namespace,
+    pending: list[dict[str, Any]],
+    sink: Sink,
+    client: Any | None = None,
+) -> None:
     """Ask a bare model, with or without Google Search grounding.
 
     Args:
@@ -175,54 +223,102 @@ def run_model(args: argparse.Namespace, pending: list[dict[str, Any]], sink: Sin
         client: Replaces the Vertex AI client, for tests.
     """
     if client is None:
-        from google import genai  # noqa: PLC0415 - only needed when a model is called
+        from google import (
+            genai,
+        )
 
-        client = genai.Client(vertexai=True, project=args.project, location=args.location)
+        client = genai.Client(
+            vertexai=True, project=args.project, location=args.location
+        )
     search = args.system == SYSTEM_WEB_SEARCH
 
     def one(question: dict[str, Any]) -> None:
-        row = ask_model(client, args.model, question["prompt"], search=search, timeout_s=args.timeout)
-        sink.write({"id": question["id"], "system": args.system, "model": args.model, **row})
+        row = ask_model(
+            client,
+            args.model,
+            question["prompt"],
+            search=search,
+            timeout_s=args.timeout,
+        )
+        sink.write(
+            {
+                "id": question["id"],
+                "system": args.system,
+                "model": args.model,
+                **row,
+            }
+        )
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
+    with concurrent.futures.ThreadPoolExecutor(
+        max_workers=args.workers
+    ) as pool:
         list(pool.map(one, pending))
 
 
-async def _run_plugin_agent(args: argparse.Namespace, pending: list[dict[str, Any]], sink: Sink) -> None:
+async def _run_plugin_agent(
+    args: argparse.Namespace, pending: list[dict[str, Any]], sink: Sink
+) -> None:
     """Ask this skill's agent, one fresh session per question, on the bundled data only."""
-    from google.adk.runners import InMemoryRunner  # noqa: PLC0415 - only needed when the agent runs
-    from google.genai import types  # noqa: PLC0415
+    from google.adk.runners import (
+        InMemoryRunner,
+    )
+    from google.genai import types
 
-    from scripts import agent as agent_module  # noqa: PLC0415
-    from scripts import answer_review, eval_runner  # noqa: PLC0415
+    from scripts import agent as agent_module
+    from scripts import answer_review, eval_runner
 
     # Built without the second-model review: the key scores the agent's own final line. Built without the
     # opt-in live-lookup tools: the agent is asked on the bundled data only.
     agent = agent_module.build_root_agent(
-        args.model, review=False, filing_text=False, ltm_financials=False, market_data=False
+        args.model,
+        review=False,
+        filing_text=False,
+        ltm_financials=False,
+        market_data=False,
     )
     gate = asyncio.Semaphore(args.workers)
 
-    async def ask(question: dict[str, Any], tool_calls: list[str], metrics: dict[str, Any]) -> str:
+    async def ask(
+        question: dict[str, Any], tool_calls: list[str], metrics: dict[str, Any]
+    ) -> str:
         """Run the agent on one question in a fresh session; return its final text."""
         runner = InMemoryRunner(agent=agent, app_name=APP_NAME)
-        session = await runner.session_service.create_session(app_name=APP_NAME, user_id="key")
+        session = await runner.session_service.create_session(
+            app_name=APP_NAME, user_id="key"
+        )
         tool_results: list[dict[str, Any]] = []
 
         async def consume_turn(prompt_text: str) -> str:
             turn_answer = ""
-            message = types.Content(role="user", parts=[types.Part(text=prompt_text)])
-            async for event in runner.run_async(user_id="key", session_id=session.id, new_message=message):
-                tool_calls.extend(call.name for call in event.get_function_calls())
+            message = types.Content(
+                role="user", parts=[types.Part(text=prompt_text)]
+            )
+            async for event in runner.run_async(
+                user_id="key", session_id=session.id, new_message=message
+            ):
+                tool_calls.extend(
+                    call.name for call in event.get_function_calls()
+                )
                 get_responses = getattr(event, "get_function_responses", None)
                 if callable(get_responses):
                     for resp in get_responses():
                         resp_dict = dict(getattr(resp, "response", None) or {})
-                        tool_results.append({"name": getattr(resp, "name", ""), "response": resp_dict})
-                        metrics["tool_payload_bytes"] += len(
-                            json.dumps(resp_dict, ensure_ascii=False, default=str).encode("utf-8")
+                        tool_results.append(
+                            {
+                                "name": getattr(resp, "name", ""),
+                                "response": resp_dict,
+                            }
                         )
-                usage_meta = None if getattr(event, "partial", False) else getattr(event, "usage_metadata", None)
+                        metrics["tool_payload_bytes"] += len(
+                            json.dumps(
+                                resp_dict, ensure_ascii=False, default=str
+                            ).encode("utf-8")
+                        )
+                usage_meta = (
+                    None
+                    if getattr(event, "partial", False)
+                    else getattr(event, "usage_metadata", None)
+                )
                 if usage_meta is not None:
                     for key in (
                         "prompt_token_count",
@@ -230,10 +326,18 @@ async def _run_plugin_agent(args: argparse.Namespace, pending: list[dict[str, An
                         "thoughts_token_count",
                         "total_token_count",
                     ):
-                        metrics["usage"][key] += int(getattr(usage_meta, key, None) or 0)
-                if event.is_final_response() and event.content and event.content.parts:
+                        metrics["usage"][key] += int(
+                            getattr(usage_meta, key, None) or 0
+                        )
+                if (
+                    event.is_final_response()
+                    and event.content
+                    and event.content.parts
+                ):
                     text = "".join(
-                        part.text or "" for part in event.content.parts if not getattr(part, "thought", False)
+                        part.text or ""
+                        for part in event.content.parts
+                        if not getattr(part, "thought", False)
                     )
                     if text.strip() and not answer_review.is_review_note(text):
                         turn_answer = text
@@ -241,10 +345,18 @@ async def _run_plugin_agent(args: argparse.Namespace, pending: list[dict[str, An
 
         answer = await consume_turn(question["prompt"])
         if tool_results:
-            flags = answer_review.detect_ungrounded_prose_numbers(answer, tool_results, question["prompt"])
+            flags = answer_review.detect_ungrounded_prose_numbers(
+                answer, tool_results, question["prompt"]
+            )
             metrics["rule1_prose_math_flags"] = flags
-            has_side_effect = any(name in answer_review.SIDE_EFFECT_TOOLS for name in tool_calls)
-            if answer_review.rule1_nudge_enabled() and flags and not has_side_effect:
+            has_side_effect = any(
+                name in answer_review.SIDE_EFFECT_TOOLS for name in tool_calls
+            )
+            if (
+                answer_review.rule1_nudge_enabled()
+                and flags
+                and not has_side_effect
+            ):
                 metrics["rule1_nudged"] = True
                 prev_answer = answer
                 try:
@@ -252,10 +364,12 @@ async def _run_plugin_agent(args: argparse.Namespace, pending: list[dict[str, An
                     revised = await consume_turn(nudge_text)
                     if revised.strip():
                         answer = revised
-                except Exception:  # noqa: BLE001 - fail-open preserving Turn 1 answer
+                except Exception:
                     answer = prev_answer
-                metrics["rule1_prose_math_flags"] = answer_review.detect_ungrounded_prose_numbers(
-                    answer, tool_results, question["prompt"]
+                metrics["rule1_prose_math_flags"] = (
+                    answer_review.detect_ungrounded_prose_numbers(
+                        answer, tool_results, question["prompt"]
+                    )
                 )
         return answer
 
@@ -277,10 +391,12 @@ async def _run_plugin_agent(args: argparse.Namespace, pending: list[dict[str, An
             }
             with llm_retry.scoped_retry_counter() as retry_stats:
                 try:
-                    answer = await asyncio.wait_for(ask(question, tool_calls, metrics), timeout=args.timeout)
-                except asyncio.TimeoutError:
+                    answer = await asyncio.wait_for(
+                        ask(question, tool_calls, metrics), timeout=args.timeout
+                    )
+                except TimeoutError:
                     error = f"TimeoutError: no reply within {args.timeout} s"
-                except Exception as exc:  # noqa: BLE001 - recorded; a rerun asks the question again
+                except Exception as exc:
                     error = f"{type(exc).__name__}: {exc}"[:400]
                 retry_count = retry_stats.retries
             sink.write(
@@ -307,21 +423,47 @@ async def _run_plugin_agent(args: argparse.Namespace, pending: list[dict[str, An
 
 def build_parser() -> argparse.ArgumentParser:
     """The command-line parser."""
-    parser = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
+    parser = argparse.ArgumentParser(
+        description=(__doc__ or "").splitlines()[0]
+    )
     parser.add_argument("--system", required=True, choices=SYSTEMS)
-    parser.add_argument("--questions", required=True, help="questions file written by answer_key.py generate")
-    parser.add_argument("--out", required=True, help="answers file (.jsonl); replies are appended")
-    parser.add_argument("--project", default=os.environ.get("GOOGLE_CLOUD_PROJECT"), help="default: $GOOGLE_CLOUD_PROJECT")
+    parser.add_argument(
+        "--questions",
+        required=True,
+        help="questions file written by answer_key.py generate",
+    )
+    parser.add_argument(
+        "--out",
+        required=True,
+        help="answers file (.jsonl); replies are appended",
+    )
+    parser.add_argument(
+        "--project",
+        default=os.environ.get("GOOGLE_CLOUD_PROJECT"),
+        help="default: $GOOGLE_CLOUD_PROJECT",
+    )
     parser.add_argument(
         "--location",
         default=os.environ.get("GOOGLE_CLOUD_LOCATION") or DEFAULT_LOCATION,
         help=f"default: $GOOGLE_CLOUD_LOCATION or {DEFAULT_LOCATION}",
     )
     parser.add_argument(
-        "--model", default=os.environ.get("GEMINI_MODEL") or DEFAULT_MODEL, help=f"default: $GEMINI_MODEL or {DEFAULT_MODEL}"
+        "--model",
+        default=os.environ.get("GEMINI_MODEL") or DEFAULT_MODEL,
+        help=f"default: $GEMINI_MODEL or {DEFAULT_MODEL}",
     )
-    parser.add_argument("--workers", type=int, default=6, help="questions asked at the same time")
-    parser.add_argument("--limit", type=int, default=0, help="ask only the first N questions; 0 asks all")
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=6,
+        help="questions asked at the same time",
+    )
+    parser.add_argument(
+        "--limit",
+        type=int,
+        default=0,
+        help="ask only the first N questions; 0 asks all",
+    )
     parser.add_argument(
         "--timeout",
         type=int,

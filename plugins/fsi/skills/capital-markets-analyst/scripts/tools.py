@@ -9,12 +9,12 @@ user what went wrong instead of guessing.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from decimal import Decimal, InvalidOperation
 import inspect
 import os
-from pathlib import Path
 import re
+from collections.abc import Callable, Mapping
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field, field_validator, model_validator
@@ -38,7 +38,12 @@ from scripts import (
 if TYPE_CHECKING:
     from google.adk.tools.tool_context import ToolContext
 
-WORKBOOK_SHEETS = ["Scenario_Control", "Portfolio_Shock_Model", "Supply_Chain_Graph", "Provenance_Audit"]
+WORKBOOK_SHEETS = [
+    "Scenario_Control",
+    "Portfolio_Shock_Model",
+    "Supply_Chain_Graph",
+    "Provenance_Audit",
+]
 MAX_REPORTED_QUERY_TICKERS = 20
 MAX_WORKBOOK_TICKERS = 6
 MAX_LIVE_SEC_FETCHES_PER_CALL = 6
@@ -224,7 +229,11 @@ also have get_market_move.
 
 def resolve_default_model(model: str | None = None) -> str:
     """Resolve the default Gemini agent model ID from ``GEMINI_MODEL`` without importing ``google-adk``."""
-    return (model or "").strip() or os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
+    return (
+        (model or "").strip()
+        or os.environ.get("GEMINI_MODEL", "").strip()
+        or DEFAULT_GEMINI_MODEL
+    )
 
 
 def _output_dir() -> Path:
@@ -309,8 +318,12 @@ class SensitivityScalingParams(BaseModel):
     scenario_shock: str = Field(
         description="The scenario move to scale to, as a decimal string in the same unit as disclosed_basis, e.g. '25'."
     )
-    effective_tax_rate: str = Field(description="Effective tax rate as a fraction, e.g. '0.215' for 21.5%.")
-    diluted_shares_m: str = Field(description="Weighted-average diluted shares in millions, e.g. '645.0'.")
+    effective_tax_rate: str = Field(
+        description="Effective tax rate as a fraction, e.g. '0.215' for 21.5%."
+    )
+    diluted_shares_m: str = Field(
+        description="Weighted-average diluted shares in millions, e.g. '645.0'."
+    )
     income_statement_comparable: bool = Field(
         default=True,
         description="Set false when the passage only discloses a fair-value or balance-sheet sensitivity and no "
@@ -324,12 +337,19 @@ class SensitivityScalingParams(BaseModel):
         Nothing is raised here: an amount or a unit that cannot be read leaves the fields as given, and
         the tool then answers with ``invalid_input`` like every other bad input.
         """
-        if self.disclosed_pre_tax_impact.strip() and not self.disclosed_pre_tax_impact_m.strip():
+        if (
+            self.disclosed_pre_tax_impact.strip()
+            and not self.disclosed_pre_tax_impact_m.strip()
+        ):
             try:
-                in_millions = fsi_engine.usd_millions(self.disclosed_pre_tax_impact, self.disclosed_impact_unit)
+                in_millions = fsi_engine.usd_millions(
+                    self.disclosed_pre_tax_impact, self.disclosed_impact_unit
+                )
             except ValueError:
                 return self
-            self.disclosed_pre_tax_impact_m = fsi_engine.plain_decimal_text(in_millions)
+            self.disclosed_pre_tax_impact_m = fsi_engine.plain_decimal_text(
+                in_millions
+            )
         return self
 
 
@@ -340,8 +360,14 @@ class WorkbookExportParams(BaseModel):
         default="next27_flagship",
         description="Covered book identifier: next27_flagship, aero_transport, megacap_tech or defensive_consumer.",
     )
-    rate_bps: str = Field(default="0", description="Interest-rate shock in basis points as a decimal string, e.g. '25'.")
-    oil_pct: str = Field(default="0", description="Oil / jet-fuel price shock in percent as a decimal string, e.g. '0'.")
+    rate_bps: str = Field(
+        default="0",
+        description="Interest-rate shock in basis points as a decimal string, e.g. '25'.",
+    )
+    oil_pct: str = Field(
+        default="0",
+        description="Oil / jet-fuel price shock in percent as a decimal string, e.g. '0'.",
+    )
 
 
 class ReportedFinancialsParams(BaseModel):
@@ -393,7 +419,9 @@ class SheetReadParams(BaseModel):
 class FilingListParams(BaseModel):
     """Parameters for listing a company's annual reports on SEC EDGAR."""
 
-    ticker: str = Field(description="Stock ticker of the company, e.g. 'AAPL' or 'DAL'.")
+    ticker: str = Field(
+        description="Stock ticker of the company, e.g. 'AAPL' or 'DAL'."
+    )
     limit: int = Field(
         default=filing_text.DEFAULT_LIST_LIMIT,
         description=f"How many of the company's latest annual reports to list: 1 to {filing_text.MAX_LIST_LIMIT}.",
@@ -403,7 +431,9 @@ class FilingListParams(BaseModel):
 class FilingTextParams(BaseModel):
     """Parameters for reading part of the text of one annual report on Form 10-K."""
 
-    ticker: str = Field(description="Stock ticker of the company, e.g. 'AAPL' or 'DAL'.")
+    ticker: str = Field(
+        description="Stock ticker of the company, e.g. 'AAPL' or 'DAL'."
+    )
     accession_number: str = Field(
         default="",
         description="Accession number of the filing to read, as find_filings returns it, e.g. "
@@ -560,9 +590,13 @@ def compute_decimal(
         else:
             session = getattr(tool_context, "session", None)
             events = getattr(session, "events", None)
-            invocation_id = str(getattr(tool_context, "invocation_id", "") or "")
+            invocation_id = str(
+                getattr(tool_context, "invocation_id", "") or ""
+            )
         if events is not None:
-            turn_index = decimal_compute.extract_turn_index(events, invocation_id)
+            turn_index = decimal_compute.extract_turn_index(
+                events, invocation_id
+            )
     return decimal_compute.evaluate_batch(
         expressions=[expr.model_dump() for expr in params.expressions],
         values=[val.model_dump() for val in params.values],
@@ -600,11 +634,16 @@ def run_portfolio_shock_analysis(params: BookShockParams) -> dict[str, Any]:
     status="error" for an unknown book or a non-numeric shock.
     """
     try:
-        result = fsi_engine.analyze_book(params.book_id, rate_bps=params.rate_bps, oil_pct=params.oil_pct)
+        result = fsi_engine.analyze_book(
+            params.book_id, rate_bps=params.rate_bps, oil_pct=params.oil_pct
+        )
     except ValueError as exc:
         return _error("unknown_book", str(exc))
     except ArithmeticError:
-        return _error("invalid_input", "rate_bps and oil_pct must be plain decimal numbers, e.g. '25' or '-20'.")
+        return _error(
+            "invalid_input",
+            "rate_bps and oil_pct must be plain decimal numbers, e.g. '25' or '-20'.",
+        )
     out = dict(result)
     if isinstance(out.get("contagion_graph"), dict):
         contagion = dict(out["contagion_graph"])
@@ -632,7 +671,11 @@ def lookup_statutory_filing_facts(params: TickerLookupParams) -> dict[str, Any]:
     never supply figures from memory.
     """
     single = params.ticker.strip().upper()
-    batch = list(dict.fromkeys(str(t).strip().upper() for t in params.tickers if str(t).strip()))
+    batch = list(
+        dict.fromkeys(
+            str(t).strip().upper() for t in params.tickers if str(t).strip()
+        )
+    )
     factor = params.factor.strip().lower()
 
     if any(not str(s).strip() for s in params.sections):
@@ -643,13 +686,24 @@ def lookup_statutory_filing_facts(params: TickerLookupParams) -> dict[str, Any]:
     sections_set = {str(s).strip().lower() for s in params.sections}
 
     if not single and not batch:
-        return _error("invalid_input", "Provide either ticker or tickers (1 to 20 tickers, or ['ALL']).")
+        return _error(
+            "invalid_input",
+            "Provide either ticker or tickers (1 to 20 tickers, or ['ALL']).",
+        )
     if single and batch:
-        return _error("invalid_input", "Provide either ticker or tickers, not both.")
+        return _error(
+            "invalid_input", "Provide either ticker or tickers, not both."
+        )
     if "ALL" in batch and len(batch) > 1:
-        return _error("invalid_input", "tickers=['ALL'] cannot be combined with specific tickers.")
+        return _error(
+            "invalid_input",
+            "tickers=['ALL'] cannot be combined with specific tickers.",
+        )
     if len(batch) > MAX_REPORTED_QUERY_TICKERS:
-        return _error("invalid_input", f"Give between 1 and {MAX_REPORTED_QUERY_TICKERS} tickers (or ['ALL']).")
+        return _error(
+            "invalid_input",
+            f"Give between 1 and {MAX_REPORTED_QUERY_TICKERS} tickers (or ['ALL']).",
+        )
     if factor not in edgar_xbrl_mcp.VALID_FACTORS:
         return _error(
             "invalid_input",
@@ -715,7 +769,9 @@ def evaluate_book_filing_deltas(params: FilingDeltaParams) -> dict[str, Any]:
     return {"status": "ok", **result}
 
 
-def scale_disclosed_sensitivity(params: SensitivityScalingParams) -> dict[str, Any]:
+def scale_disclosed_sensitivity(
+    params: SensitivityScalingParams,
+) -> dict[str, Any]:
     """Scale one disclosed sensitivity from a passage the user supplied and convert it to diluted EPS.
 
     Extract the disclosed basis and the signed annual pre-tax income impact from the
@@ -734,11 +790,16 @@ def scale_disclosed_sensitivity(params: SensitivityScalingParams) -> dict[str, A
     status="error" with error_code="invalid_input" for non-numeric or out-of-range inputs,
     an unknown unit, no amount, or two amounts that disagree.
     """
-    as_written, in_millions = params.disclosed_pre_tax_impact.strip(), params.disclosed_pre_tax_impact_m.strip()
+    as_written, in_millions = (
+        params.disclosed_pre_tax_impact.strip(),
+        params.disclosed_pre_tax_impact_m.strip(),
+    )
     notes: list[str] = []
     if as_written:
         try:
-            converted = fsi_engine.usd_millions(as_written, params.disclosed_impact_unit)
+            converted = fsi_engine.usd_millions(
+                as_written, params.disclosed_impact_unit
+            )
         except ValueError as exc:
             return _error("invalid_input", str(exc))
         try:
@@ -775,7 +836,12 @@ def scale_disclosed_sensitivity(params: SensitivityScalingParams) -> dict[str, A
         )
     except ValueError as exc:
         return _error("invalid_input", str(exc))
-    return {"status": "ok", **result, "disclosed_pre_tax_impact_m": in_millions, "notes": [*notes, *result["notes"]]}
+    return {
+        "status": "ok",
+        **result,
+        "disclosed_pre_tax_impact_m": in_millions,
+        "notes": [*notes, *result["notes"]],
+    }
 
 
 def export_formula_workbook(params: WorkbookExportParams) -> dict[str, Any]:
@@ -795,11 +861,16 @@ def export_formula_workbook(params: WorkbookExportParams) -> dict[str, Any]:
     except ValueError as exc:
         return _error("unknown_book", str(exc))
     except ArithmeticError:
-        return _error("invalid_input", "rate_bps and oil_pct must be plain decimal numbers, e.g. '25' or '-20'.")
+        return _error(
+            "invalid_input",
+            "rate_bps and oil_pct must be plain decimal numbers, e.g. '25' or '-20'.",
+        )
 
     out_dir = _output_dir()
     out_dir.mkdir(parents=True, exist_ok=True)
-    scenario_tag = re.sub(r"[^0-9A-Za-z.+-]", "_", f"rate{params.rate_bps}_oil{params.oil_pct}")
+    scenario_tag = re.sub(
+        r"[^0-9A-Za-z.+-]", "_", f"rate{params.rate_bps}_oil{params.oil_pct}"
+    )
     path = out_dir / f"fsi_{params.book_id}_{scenario_tag}.xlsx"
     path.write_bytes(xlsx_bytes)
     stats = model_exporter.inspect_xlsx_formulas(xlsx_bytes)
@@ -832,18 +903,28 @@ def _reported_views(
         try:
             symbol = sec_lookup.normalise_ticker(raw)
         except sec_lookup.LookupUnavailable as exc:
-            not_available.append({"ticker": raw.upper()[:12], "reason": exc.reason, "message": exc.message})
+            not_available.append(
+                {
+                    "ticker": raw.upper()[:12],
+                    "reason": exc.reason,
+                    "message": exc.message,
+                }
+            )
             continue
         if symbol in seen:
             continue
         seen.add(symbol)
 
         capped_this_ticker = (
-            live_enabled and max_live_fetches is not None and live_attempts >= max_live_fetches
+            live_enabled
+            and max_live_fetches is not None
+            and live_attempts >= max_live_fetches
         )
         allow_live = False if capped_this_ticker else live_enabled
         try:
-            record, origin = sec_lookup.lookup(symbol, live=allow_live, bundle=bundle)
+            record, origin = sec_lookup.lookup(
+                symbol, live=allow_live, bundle=bundle
+            )
         except sec_lookup.LookupUnavailable as exc:
             if capped_this_ticker and exc.reason == sec_lookup.REASON_LIVE_OFF:
                 not_available.append(
@@ -863,11 +944,21 @@ def _reported_views(
                     sec_lookup.REASON_BAD_RECORD,
                 ):
                     live_attempts += 1
-                not_available.append({"ticker": raw.upper()[:12], "reason": exc.reason, "message": exc.message})
+                not_available.append(
+                    {
+                        "ticker": raw.upper()[:12],
+                        "reason": exc.reason,
+                        "message": exc.message,
+                    }
+                )
             continue
         if origin == sec_lookup.ORIGIN_LIVE:
             live_attempts += 1
-        views.append(reported_financials.company_view(record, years=years, origin=origin, fields=fields))
+        views.append(
+            reported_financials.company_view(
+                record, years=years, origin=origin, fields=fields
+            )
+        )
     return views, not_available
 
 
@@ -909,14 +1000,24 @@ def get_reported_financials(params: ReportedFinancialsParams) -> dict[str, Any]:
             seen_raw.add(key)
             deduped.append(cleaned)
     if not deduped or len(deduped) > MAX_REPORTED_QUERY_TICKERS:
-        return _error("invalid_input", f"Give between 1 and {MAX_REPORTED_QUERY_TICKERS} tickers.")
+        return _error(
+            "invalid_input",
+            f"Give between 1 and {MAX_REPORTED_QUERY_TICKERS} tickers.",
+        )
 
     if params.fiscal_years is None:
-        years = reported_financials.MAX_VIEW_YEARS if len(deduped) <= MAX_WORKBOOK_TICKERS else 1
+        years = (
+            reported_financials.MAX_VIEW_YEARS
+            if len(deduped) <= MAX_WORKBOOK_TICKERS
+            else 1
+        )
     else:
         years = params.fiscal_years
     if not 1 <= years <= reported_financials.MAX_VIEW_YEARS:
-        return _error("invalid_input", f"fiscal_years must be between 1 and {reported_financials.MAX_VIEW_YEARS}.")
+        return _error(
+            "invalid_input",
+            f"fiscal_years must be between 1 and {reported_financials.MAX_VIEW_YEARS}.",
+        )
 
     try:
         selected_fields = reported_financials.validate_fields(params.fields)
@@ -927,7 +1028,9 @@ def get_reported_financials(params: ReportedFinancialsParams) -> dict[str, Any]:
     views, not_available = _reported_views(deduped, years, fields=active_fields)
     if not views:
         return _error(
-            "not_available", "None of the requested companies could be returned.", not_available=not_available
+            "not_available",
+            "None of the requested companies could be returned.",
+            not_available=not_available,
         )
     result: dict[str, Any] = {
         "status": "ok",
@@ -936,10 +1039,14 @@ def get_reported_financials(params: ReportedFinancialsParams) -> dict[str, Any]:
         "companies": views,
         "not_available": not_available,
     }
-    if len(views) > 1 and (len(deduped) <= MAX_WORKBOOK_TICKERS or bool(selected_fields)):
+    if len(views) > 1 and (
+        len(deduped) <= MAX_WORKBOOK_TICKERS or bool(selected_fields)
+    ):
         result["comparison"] = {
             "note": "Each row is that company's latest fiscal year; fiscal years can end on different dates.",
-            "rows": reported_financials.comparison_rows(views, fields=active_fields),
+            "rows": reported_financials.comparison_rows(
+                views, fields=active_fields
+            ),
         }
     return result
 
@@ -976,7 +1083,10 @@ def write_scenario_to_sheet(params: BookShockParams) -> dict[str, Any]:
     except ValueError as exc:
         return _error("unknown_book", str(exc))
     except ArithmeticError:
-        return _error("invalid_input", "rate_bps and oil_pct must be plain decimal numbers, e.g. '25' or '-20'.")
+        return _error(
+            "invalid_input",
+            "rate_bps and oil_pct must be plain decimal numbers, e.g. '25' or '-20'.",
+        )
     return {"status": "ok", **result}
 
 
@@ -999,7 +1109,9 @@ def read_scenario_from_sheet(params: SheetReadParams) -> dict[str, Any]:
     book.
     """
     try:
-        result = sheets_sync.read_scenario(sheets_sync.client_from_env(), params.book_id or None)
+        result = sheets_sync.read_scenario(
+            sheets_sync.client_from_env(), params.book_id or None
+        )
     except sheets_sync.SheetsError as exc:
         return _error(exc.code, str(exc))
     except ValueError as exc:
@@ -1010,25 +1122,43 @@ def read_scenario_from_sheet(params: SheetReadParams) -> dict[str, Any]:
 class ReportedRequestError(ValueError):
     """The requested companies cannot be written. ``code`` is the error code a tool returns for it."""
 
-    def __init__(self, code: str, message: str, not_available: list[dict[str, str]] | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        not_available: list[dict[str, str]] | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.not_available = list(not_available or [])
 
 
-def workbook_views(tickers: list[str]) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+def workbook_views(
+    tickers: list[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """Views holding every fiscal year on record for one to six companies, and the companies that could not be returned.
 
     Raises:
         ReportedRequestError: No ticker or more than six (``invalid_input``), or none of the
             requested companies could be returned (``not_available``).
     """
-    requested = [str(ticker).strip() for ticker in tickers if str(ticker).strip()]
+    requested = [
+        str(ticker).strip() for ticker in tickers if str(ticker).strip()
+    ]
     if not requested or len(requested) > MAX_REPORTED_TICKERS:
-        raise ReportedRequestError("invalid_input", f"Give between 1 and {MAX_REPORTED_TICKERS} tickers.")
-    views, not_available = _reported_views(requested, reported_financials.KEEP_FISCAL_YEARS)
+        raise ReportedRequestError(
+            "invalid_input",
+            f"Give between 1 and {MAX_REPORTED_TICKERS} tickers.",
+        )
+    views, not_available = _reported_views(
+        requested, reported_financials.KEEP_FISCAL_YEARS
+    )
     if not views:
-        raise ReportedRequestError("not_available", "None of the requested companies could be returned.", not_available)
+        raise ReportedRequestError(
+            "not_available",
+            "None of the requested companies could be returned.",
+            not_available,
+        )
     return views, not_available
 
 
@@ -1063,7 +1193,9 @@ def export_reported_workbook(params: ReportedWorkbookParams) -> dict[str, Any]:
     xlsx_bytes, grid = reported_workbook.export_workbook_bytes(views)
     out_dir = _output_dir()
     out_dir.mkdir(parents=True, exist_ok=True)
-    tag = re.sub(r"[^0-9A-Za-z]", "_", "_".join(view["ticker"] for view in views))
+    tag = re.sub(
+        r"[^0-9A-Za-z]", "_", "_".join(view["ticker"] for view in views)
+    )
     path = out_dir / f"fsi_reported_{tag}.xlsx"
     path.write_bytes(xlsx_bytes)
     return {
@@ -1071,14 +1203,20 @@ def export_reported_workbook(params: ReportedWorkbookParams) -> dict[str, Any]:
         "path": str(path),
         "bytes": len(xlsx_bytes),
         "companies": [view["ticker"] for view in views],
-        "company_year_rows": sum(len(company["rows"]) for company in grid["companies"]),
-        "formula_cell_count": sum(reported_workbook.inspect_workbook(xlsx_bytes).values()),
+        "company_year_rows": sum(
+            len(company["rows"]) for company in grid["companies"]
+        ),
+        "formula_cell_count": sum(
+            reported_workbook.inspect_workbook(xlsx_bytes).values()
+        ),
         "sheets": list(reported_workbook.SHEETS),
         "not_available": not_available,
     }
 
 
-def write_reported_figures_to_sheet(params: ReportedWorkbookParams) -> dict[str, Any]:
+def write_reported_figures_to_sheet(
+    params: ReportedWorkbookParams,
+) -> dict[str, Any]:
     """Write the reported annual figures of one to six companies into the configured Google Sheet.
 
     Replaces the Sheet's four tabs Reported_Figures, Metrics, Comparison and Sources with
@@ -1110,7 +1248,9 @@ def write_reported_figures_to_sheet(params: ReportedWorkbookParams) -> dict[str,
     except ReportedRequestError as exc:
         return _reported_request_error(exc)
     try:
-        result = sheets_reported.write_reported(client, views, pace_seconds=sheets_sync.row_pace_seconds())
+        result = sheets_reported.write_reported(
+            client, views, pace_seconds=sheets_sync.row_pace_seconds()
+        )
     except sheets_sync.SheetsError as exc:
         return _error(exc.code, str(exc))
     return {"status": "ok", **result, "not_available": not_available}
@@ -1202,7 +1342,9 @@ def get_ltm_financials(params: LtmFinancialsParams) -> dict[str, Any]:
     "no_form_10k_us_gaap_facts", "stored_record_failed_hash_check", and "sec_unavailable".
     """
     try:
-        result = ltm_financials.get_ltm_financials(params.tickers, max_tickers=MAX_REPORTED_TICKERS)
+        result = ltm_financials.get_ltm_financials(
+            params.tickers, max_tickers=MAX_REPORTED_TICKERS
+        )
     except ValueError as exc:
         return _error("invalid_input", str(exc))
     except sec_lookup.LookupUnavailable as exc:
@@ -1241,30 +1383,60 @@ def get_market_move(params: MarketMoveParams) -> dict[str, Any]:
 
 
 _OkKeysSpec = list[str] | tuple[list[str], ...]
-_ToolSpec = tuple[Callable[..., dict[str, Any]], type[BaseModel], _OkKeysSpec, dict[str, bool]]
+_ToolSpec = tuple[
+    Callable[..., dict[str, Any]], type[BaseModel], _OkKeysSpec, dict[str, bool]
+]
 
 # name -> (function, parameter model, keys always present when status == "ok", MCP annotations)
 _TOOL_SPECS: dict[str, _ToolSpec] = {
     "run_portfolio_shock_analysis": (
         run_portfolio_shock_analysis,
         BookShockParams,
-        ["scenario", "portfolio_totals", "holdings", "contagion_graph", "governance"],
-        {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        [
+            "scenario",
+            "portfolio_totals",
+            "holdings",
+            "contagion_graph",
+            "governance",
+        ],
+        {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
     ),
     "lookup_statutory_filing_facts": (
         lookup_statutory_filing_facts,
         TickerLookupParams,
         (
-            ["ticker", "name", "cik", "filing_doc_id", "excerpt_sha256", "source_posture"],
+            [
+                "ticker",
+                "name",
+                "cik",
+                "filing_doc_id",
+                "excerpt_sha256",
+                "source_posture",
+            ],
             ["source_posture", "companies", "not_in_coverage"],
         ),
-        {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
     ),
     "evaluate_book_filing_deltas": (
         evaluate_book_filing_deltas,
         FilingDeltaParams,
         ["book_id", "book_label", "rows", "watcher_markdown"],
-        {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
     ),
     "scale_disclosed_sensitivity": (
         scale_disclosed_sensitivity,
@@ -1280,20 +1452,48 @@ _TOOL_SPECS: dict[str, _ToolSpec] = {
             "non_comparable_warning",
             "notes",
         ],
-        {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
     ),
     "export_formula_workbook": (
         export_formula_workbook,
         WorkbookExportParams,
-        ["path", "bytes", "holdings", "formula_cell_count", "has_scenario_sheet_refs", "sheets"],
-        {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        [
+            "path",
+            "bytes",
+            "holdings",
+            "formula_cell_count",
+            "has_scenario_sheet_refs",
+            "sheets",
+        ],
+        {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
     ),
     # Reads SEC EDGAR when live lookups are on (open world) and then stores the reduced record locally.
     "get_reported_financials": (
         get_reported_financials,
         ReportedFinancialsParams,
-        ["basis", "line_items", "computed_metrics", "companies", "not_available"],
-        {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+        [
+            "basis",
+            "line_items",
+            "computed_metrics",
+            "companies",
+            "not_available",
+        ],
+        {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
     ),
     # Replaces the content of two tabs of the one configured Sheet, hence destructive.
     "write_scenario_to_sheet": (
@@ -1310,20 +1510,43 @@ _TOOL_SPECS: dict[str, _ToolSpec] = {
             "formula_cells",
             "reconciliation",
         ],
-        {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": True},
+        {
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
     ),
     "read_scenario_from_sheet": (
         read_scenario_from_sheet,
         SheetReadParams,
         ["sheet_url", "book_id", "scenario", "reconciliation"],
-        {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+        {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
     ),
     # Writes a local file; reads SEC EDGAR when live lookups are on.
     "export_reported_workbook": (
         export_reported_workbook,
         ReportedWorkbookParams,
-        ["path", "bytes", "companies", "company_year_rows", "formula_cell_count", "sheets", "not_available"],
-        {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+        [
+            "path",
+            "bytes",
+            "companies",
+            "company_year_rows",
+            "formula_cell_count",
+            "sheets",
+            "not_available",
+        ],
+        {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
     ),
     # Replaces the content of four tabs of the one configured Sheet, hence destructive.
     "write_reported_figures_to_sheet": (
@@ -1339,28 +1562,61 @@ _TOOL_SPECS: dict[str, _ToolSpec] = {
             "reconciliation",
             "not_available",
         ],
-        {"readOnlyHint": False, "destructiveHint": True, "idempotentHint": True, "openWorldHint": True},
+        {
+            "readOnlyHint": False,
+            "destructiveHint": True,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
     ),
     "compute_decimal": (
         compute_decimal,
         DecimalComputeParams,
-        ["rounding", "results", "resolved_inputs", "skipped_references", "resolved_inputs_truncated"],
-        {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+        [
+            "rounding",
+            "results",
+            "resolved_inputs",
+            "skipped_references",
+            "resolved_inputs_truncated",
+        ],
+        {
+            "readOnlyHint": True,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": False,
+        },
     ),
 }
 
-AGENT_TOOLS: list[Callable[..., dict[str, Any]]] = [spec[0] for spec in _TOOL_SPECS.values()]
-PARAM_MODELS: dict[str, type[BaseModel]] = {name: spec[1] for name, spec in _TOOL_SPECS.items()}
+AGENT_TOOLS: list[Callable[..., dict[str, Any]]] = [
+    spec[0] for spec in _TOOL_SPECS.values()
+]
+PARAM_MODELS: dict[str, type[BaseModel]] = {
+    name: spec[1] for name, spec in _TOOL_SPECS.items()
+}
 
 # Tools that read filing text from SEC EDGAR. They are kept apart from the evaluated tools above: the agent
 # has them only when live lookups are switched on (scripts/agent.py), and the evaluation runs with lookups
 # off. Both store what they fetch locally, hence not read-only.
-_FILING_TEXT_TOOL_SPECS: dict[str, tuple[Callable[..., dict[str, Any]], type[BaseModel], list[str], dict[str, bool]]] = {
+_FILING_TEXT_TOOL_SPECS: dict[
+    str,
+    tuple[
+        Callable[..., dict[str, Any]],
+        type[BaseModel],
+        list[str],
+        dict[str, bool],
+    ],
+] = {
     "find_filings": (
         find_filings,
         FilingListParams,
         ["ticker", "name", "cik", "source_url", "retrieved_at_utc", "filings"],
-        {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+        {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
     ),
     "read_filing_text": (
         read_filing_text,
@@ -1379,30 +1635,73 @@ _FILING_TEXT_TOOL_SPECS: dict[str, tuple[Callable[..., dict[str, Any]], type[Bas
             "next_offset",
             "notes",
         ],
-        {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+        {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
     ),
 }
-FILING_TEXT_TOOLS: list[Callable[..., dict[str, Any]]] = [spec[0] for spec in _FILING_TEXT_TOOL_SPECS.values()]
+FILING_TEXT_TOOLS: list[Callable[..., dict[str, Any]]] = [
+    spec[0] for spec in _FILING_TEXT_TOOL_SPECS.values()
+]
 
-_LTM_TOOL_SPECS: dict[str, tuple[Callable[..., dict[str, Any]], type[BaseModel], list[str], dict[str, bool]]] = {
+_LTM_TOOL_SPECS: dict[
+    str,
+    tuple[
+        Callable[..., dict[str, Any]],
+        type[BaseModel],
+        list[str],
+        dict[str, bool],
+    ],
+] = {
     "get_ltm_financials": (
         get_ltm_financials,
         LtmFinancialsParams,
-        ["basis", "line_items", "computed_metrics", "companies", "not_available"],
-        {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+        [
+            "basis",
+            "line_items",
+            "computed_metrics",
+            "companies",
+            "not_available",
+        ],
+        {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
     ),
 }
-LTM_TOOLS: list[Callable[..., dict[str, Any]]] = [spec[0] for spec in _LTM_TOOL_SPECS.values()]
+LTM_TOOLS: list[Callable[..., dict[str, Any]]] = [
+    spec[0] for spec in _LTM_TOOL_SPECS.values()
+]
 
-_MARKET_DATA_TOOL_SPECS: dict[str, tuple[Callable[..., dict[str, Any]], type[BaseModel], list[str], dict[str, bool]]] = {
+_MARKET_DATA_TOOL_SPECS: dict[
+    str,
+    tuple[
+        Callable[..., dict[str, Any]],
+        type[BaseModel],
+        list[str],
+        dict[str, bool],
+    ],
+] = {
     "get_market_move": (
         get_market_move,
         MarketMoveParams,
         ["source_posture", "window", "scenario_inputs", "series", "notes"],
-        {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+        {
+            "readOnlyHint": False,
+            "destructiveHint": False,
+            "idempotentHint": True,
+            "openWorldHint": True,
+        },
     ),
 }
-MARKET_DATA_TOOLS: list[Callable[..., dict[str, Any]]] = [spec[0] for spec in _MARKET_DATA_TOOL_SPECS.values()]
+MARKET_DATA_TOOLS: list[Callable[..., dict[str, Any]]] = [
+    spec[0] for spec in _MARKET_DATA_TOOL_SPECS.values()
+]
 
 _ERROR_SHAPE = {
     "type": "object",
@@ -1416,7 +1715,7 @@ _ERROR_SHAPE = {
 
 
 def _definitions(
-    specs: dict[str, _ToolSpec],
+    specs: Mapping[str, _ToolSpec],
 ) -> dict[str, dict[str, Any]]:
     definitions: dict[str, dict[str, Any]] = {}
     for name, (func, params_model, ok_keys, tool_annotations) in specs.items():
@@ -1466,7 +1765,12 @@ def market_data_tool_definitions() -> dict[str, dict[str, Any]]:
 
 def call_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
     """Validate ``args`` against the tool's parameter model and call it (used by the eval replay)."""
-    specs = {**_TOOL_SPECS, **_FILING_TEXT_TOOL_SPECS, **_LTM_TOOL_SPECS, **_MARKET_DATA_TOOL_SPECS}
+    specs = {
+        **_TOOL_SPECS,
+        **_FILING_TEXT_TOOL_SPECS,
+        **_LTM_TOOL_SPECS,
+        **_MARKET_DATA_TOOL_SPECS,
+    }
     if name not in specs:
         raise KeyError(f"Unknown tool {name!r}. Known tools: {sorted(specs)}")
     func, params_model, _, _ = specs[name]

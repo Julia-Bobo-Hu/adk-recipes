@@ -21,19 +21,24 @@ formula that states the same calculation. Nothing in this module calls the Sheet
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from decimal import Decimal
 import io
 import re
-from typing import Any
 import xml.etree.ElementTree as ET
-from xml.sax.saxutils import escape
 import zipfile
+from collections.abc import Callable, Sequence
+from decimal import Decimal
+from typing import Any
+from xml.sax.saxutils import escape
 
 from scripts import reported_financials
 
 # The cell writer and the fixed workbook parts are the ones the scenario workbook uses.
-from scripts.model_exporter import _ROOT_RELS_XML, _STYLES_XML, _col_letter, _render_sheet_xml
+from scripts.model_exporter import (
+    _ROOT_RELS_XML,
+    _STYLES_XML,
+    _col_letter,
+    _render_sheet_xml,
+)
 
 SHEET_REPORTED = "Reported_Figures"
 SHEET_METRICS = "Metrics"
@@ -105,12 +110,22 @@ SOURCES_HEADERS = (
 
 def _columns(keys: Sequence[str]) -> dict[str, str]:
     """Column letter of each key; the first key sits right of the four identifying columns."""
-    return {key: _col_letter(len(ID_HEADERS) + 1 + index) for index, key in enumerate(keys)}
+    return {
+        key: _col_letter(len(ID_HEADERS) + 1 + index)
+        for index, key in enumerate(keys)
+    }
 
 
 ITEM_COLUMNS = _columns([item.key for item in reported_financials.LINE_ITEMS])
-METRIC_COLUMNS = _columns([metric.key for metric in reported_financials.COMPUTED_METRICS])
-COMPARISON_COLUMNS = _columns([*reported_financials.COMPARISON_ITEMS, *reported_financials.COMPARISON_METRICS])
+METRIC_COLUMNS = _columns(
+    [metric.key for metric in reported_financials.COMPUTED_METRICS]
+)
+COMPARISON_COLUMNS = _columns(
+    [
+        *reported_financials.COMPARISON_ITEMS,
+        *reported_financials.COMPARISON_METRICS,
+    ]
+)
 
 
 def metric_formula(metric: str, row: int, prior_row: int | None = None) -> str:
@@ -152,10 +167,18 @@ def metric_formula(metric: str, row: int, prior_row: int | None = None) -> str:
         "operating_margin_pct": lambda: share_of_revenue("operating_income"),
         "pretax_margin_pct": lambda: share_of_revenue("pretax_income"),
         "net_margin_pct": lambda: share_of_revenue("net_income"),
-        "rd_pct_of_revenue": lambda: share_of_revenue("research_and_development"),
-        "effective_tax_rate_pct": lambda: f"ROUND({at('effective_tax_rate')}*100,2)",
-        "free_cash_flow": lambda: f"{at('operating_cash_flow')}-{at('capital_expenditure')}",
-        "free_cash_flow_margin_pct": lambda: share_of_revenue("operating_cash_flow", "capital_expenditure"),
+        "rd_pct_of_revenue": lambda: share_of_revenue(
+            "research_and_development"
+        ),
+        "effective_tax_rate_pct": lambda: (
+            f"ROUND({at('effective_tax_rate')}*100,2)"
+        ),
+        "free_cash_flow": lambda: (
+            f"{at('operating_cash_flow')}-{at('capital_expenditure')}"
+        ),
+        "free_cash_flow_margin_pct": lambda: share_of_revenue(
+            "operating_cash_flow", "capital_expenditure"
+        ),
     }
     return formulas[metric]()
 
@@ -166,7 +189,11 @@ def _text(value: Any) -> Cell:
 
 def _number(value: Any) -> Cell:
     """A numeric cell, or an empty cell when there is no value."""
-    return {"value": ""} if value is None or value == "" else {"kind": "num", "value": value}
+    return (
+        {"value": ""}
+        if value is None or value == ""
+        else {"kind": "num", "value": value}
+    )
 
 
 def _linked(formula: str, saved: Any) -> Cell:
@@ -176,7 +203,9 @@ def _linked(formula: str, saved: Any) -> Cell:
 
 def _top(notes: Sequence[str], headers: Sequence[str]) -> Rows:
     """Three note rows, then the header row, so that data starts on ``FIRST_DATA_ROW`` on every sheet."""
-    return [[_text(note)] for note in notes] + [[_text(header) for header in headers]]
+    return [[_text(note)] for note in notes] + [
+        [_text(header) for header in headers]
+    ]
 
 
 def _not_available(reasons: dict[str, str], key: str) -> Cell:
@@ -185,7 +214,9 @@ def _not_available(reasons: dict[str, str], key: str) -> Cell:
 
 def count_formulas(rows: Rows) -> int:
     """Number of live formula cells in one sheet's rows."""
-    return sum(1 for row in rows for cell in row if cell.get("kind") == "formula")
+    return sum(
+        1 for row in rows for cell in row if cell.get("kind") == "formula"
+    )
 
 
 def build_workbook_grid(views: list[dict[str, Any]]) -> dict[str, Any]:
@@ -204,11 +235,25 @@ def build_workbook_grid(views: list[dict[str, Any]]) -> dict[str, Any]:
     """
     items = reported_financials.LINE_ITEMS
     metrics = reported_financials.COMPUTED_METRICS
-    reported: Rows = _top(REPORTED_NOTES, [*ID_HEADERS, *(f"{item.label} ({item.unit})" for item in items)])
-    computed: Rows = _top(METRICS_NOTES, [*ID_HEADERS, *(f"{metric.label} ({metric.unit})" for metric in metrics)])
+    reported: Rows = _top(
+        REPORTED_NOTES,
+        [*ID_HEADERS, *(f"{item.label} ({item.unit})" for item in items)],
+    )
+    computed: Rows = _top(
+        METRICS_NOTES,
+        [
+            *ID_HEADERS,
+            *(f"{metric.label} ({metric.unit})" for metric in metrics),
+        ],
+    )
     labels = {item.key: f"{item.label} ({item.unit})" for item in items}
-    labels.update({metric.key: f"{metric.label} ({metric.unit})" for metric in metrics})
-    comparison: Rows = _top(COMPARISON_NOTES, [*ID_HEADERS, *(labels[key] for key in COMPARISON_COLUMNS)])
+    labels.update(
+        {metric.key: f"{metric.label} ({metric.unit})" for metric in metrics}
+    )
+    comparison: Rows = _top(
+        COMPARISON_NOTES,
+        [*ID_HEADERS, *(labels[key] for key in COMPARISON_COLUMNS)],
+    )
     sources: Rows = _top(SOURCES_NOTES, SOURCES_HEADERS)
 
     companies: list[dict[str, Any]] = []
@@ -219,20 +264,39 @@ def build_workbook_grid(views: list[dict[str, Any]]) -> dict[str, Any]:
         placed: list[dict[str, Any]] = []
         for index, year in enumerate(years):
             prior_row = row + 1 if index + 1 < len(years) else None
-            identity = [_text(view["ticker"]), _text(view["name"]), _number(year["fiscal_year"]), _text(year["period_end"])]
+            identity = [
+                _text(view["ticker"]),
+                _text(view["name"]),
+                _number(year["fiscal_year"]),
+                _text(year["period_end"]),
+            ]
             reported.append(
-                [*identity, *(_number((year["reported"].get(item.key) or {}).get("value")) for item in items)]
+                [
+                    *identity,
+                    *(
+                        _number(
+                            (year["reported"].get(item.key) or {}).get("value")
+                        )
+                        for item in items
+                    ),
+                ]
             )
 
             metric_cells: list[Cell] = []
             for metric in metrics:
                 value = year["computed"].get(metric.key)
                 if value is None:
-                    metric_cells.append(_not_available(year["not_computed"], metric.key))
+                    metric_cells.append(
+                        _not_available(year["not_computed"], metric.key)
+                    )
                 elif metric.key in PRIOR_YEAR_METRICS and prior_row is None:
                     metric_cells.append(_number(value))
                 else:
-                    metric_cells.append(_linked(metric_formula(metric.key, row, prior_row), value))
+                    metric_cells.append(
+                        _linked(
+                            metric_formula(metric.key, row, prior_row), value
+                        )
+                    )
             computed.append([*identity, *metric_cells])
 
             for item in items:
@@ -257,31 +321,61 @@ def build_workbook_grid(views: list[dict[str, Any]]) -> dict[str, Any]:
                         _text(view["data_origin"]),
                     ]
                 )
-            placed.append({"fiscal_year": year["fiscal_year"], "period_end": year["period_end"], "row": row})
+            placed.append(
+                {
+                    "fiscal_year": year["fiscal_year"],
+                    "period_end": year["period_end"],
+                    "row": row,
+                }
+            )
             row += 1
 
         latest = years[0]
-        cells = [_text(view["ticker"]), _text(view["name"]), _number(latest["fiscal_year"]), _text(latest["period_end"])]
+        cells = [
+            _text(view["ticker"]),
+            _text(view["name"]),
+            _number(latest["fiscal_year"]),
+            _text(latest["period_end"]),
+        ]
         for key in reported_financials.COMPARISON_ITEMS:
             value = (latest["reported"].get(key) or {}).get("value")
             if value is None:
                 cells.append(_text(NOT_AVAILABLE + "not tagged"))
             else:
-                cells.append(_linked(f"{SHEET_REPORTED}!{ITEM_COLUMNS[key]}{latest_row}", value))
+                cells.append(
+                    _linked(
+                        f"{SHEET_REPORTED}!{ITEM_COLUMNS[key]}{latest_row}",
+                        value,
+                    )
+                )
         for key in reported_financials.COMPARISON_METRICS:
             value = latest["computed"].get(key)
             if value is None:
                 cells.append(_not_available(latest["not_computed"], key))
             else:
-                cells.append(_linked(f"{SHEET_METRICS}!{METRIC_COLUMNS[key]}{latest_row}", value))
+                cells.append(
+                    _linked(
+                        f"{SHEET_METRICS}!{METRIC_COLUMNS[key]}{latest_row}",
+                        value,
+                    )
+                )
         comparison.append(cells)
-        companies.append({"ticker": view["ticker"], "name": view["name"], "rows": placed})
+        companies.append(
+            {"ticker": view["ticker"], "name": view["name"], "rows": placed}
+        )
 
-    sheets = {SHEET_REPORTED: reported, SHEET_METRICS: computed, SHEET_COMPARISON: comparison, SHEET_SOURCES: sources}
+    sheets = {
+        SHEET_REPORTED: reported,
+        SHEET_METRICS: computed,
+        SHEET_COMPARISON: comparison,
+        SHEET_SOURCES: sources,
+    }
     return {
         "sheets": sheets,
         "companies": companies,
-        "formula_cells": {name: count_formulas(rows) for name, rows in sheets.items()},
+        "formula_cells": {
+            name: count_formulas(rows) for name, rows in sheets.items()
+        },
     }
 
 
@@ -309,7 +403,8 @@ def _package(sheets: Sequence[tuple[str, Rows]]) -> bytes:
         '<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" '
         'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets>'
         + "".join(
-            f'<sheet name="{escape(name)}" sheetId="{number}" r:id="rId{number}"/>' for number, (name, _) in numbered
+            f'<sheet name="{escape(name)}" sheetId="{number}" r:id="rId{number}"/>'
+            for number, (name, _) in numbered
         )
         + "</sheets></workbook>"
     )
@@ -327,18 +422,24 @@ def _package(sheets: Sequence[tuple[str, Rows]]) -> bytes:
         "</Relationships>"
     )
     buffer = io.BytesIO()
-    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+    with zipfile.ZipFile(
+        buffer, "w", compression=zipfile.ZIP_DEFLATED
+    ) as archive:
         archive.writestr("[Content_Types].xml", content_types)
         archive.writestr("_rels/.rels", _ROOT_RELS_XML)
         archive.writestr("xl/workbook.xml", workbook)
         archive.writestr("xl/_rels/workbook.xml.rels", relationships)
         archive.writestr("xl/styles.xml", _STYLES_XML)
         for number, (_, rows) in numbered:
-            archive.writestr(f"xl/worksheets/sheet{number}.xml", _render_sheet_xml(rows))
+            archive.writestr(
+                f"xl/worksheets/sheet{number}.xml", _render_sheet_xml(rows)
+            )
     return buffer.getvalue()
 
 
-def export_workbook_bytes(views: list[dict[str, Any]]) -> tuple[bytes, dict[str, Any]]:
+def export_workbook_bytes(
+    views: list[dict[str, Any]],
+) -> tuple[bytes, dict[str, Any]]:
     """Build the four-sheet .xlsx workbook for these company views. Returns the file and its grid."""
     grid = build_workbook_grid(views)
     return _package([(name, grid["sheets"][name]) for name in SHEETS]), grid
@@ -346,16 +447,22 @@ def export_workbook_bytes(views: list[dict[str, Any]]) -> tuple[bytes, dict[str,
 
 def inspect_workbook(xlsx_bytes: bytes) -> dict[str, int]:
     """Number of live ``<f>`` formula cells on each sheet of a workbook built here, read from the file."""
-    namespace = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+    namespace = {
+        "s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    }
     counts: dict[str, int] = {}
     with zipfile.ZipFile(io.BytesIO(xlsx_bytes)) as archive:
         for number, name in enumerate(SHEETS, start=1):
-            root = ET.fromstring(archive.read(f"xl/worksheets/sheet{number}.xml"))
+            root = ET.fromstring(  # noqa: S314 - parses workbook XML generated by this module
+                archive.read(f"xl/worksheets/sheet{number}.xml")
+            )
             counts[name] = len(root.findall(".//s:f", namespace))
     return counts
 
 
-_READ_AS_SOMETHING_ELSE = re.compile(r"^[=+\-'0-9]|^(true|false)$", re.IGNORECASE)
+_READ_AS_SOMETHING_ELSE = re.compile(
+    r"^[=+\-'0-9]|^(true|false)$", re.IGNORECASE
+)
 
 
 def _sheets_value(cell: Cell) -> Any:
@@ -365,7 +472,11 @@ def _sheets_value(cell: Cell) -> Any:
         return "=" + str(cell["formula"])
     if kind == "num":
         number = Decimal(str(cell["value"]))
-        return int(number) if number == number.to_integral_value() else float(number)
+        return (
+            int(number)
+            if number == number.to_integral_value()
+            else float(number)
+        )
     text = str(cell.get("value", ""))
     # Sheets would read "2025-12-31" as a date and an accession number as arithmetic. A leading
     # apostrophe means "keep this as text" and is not displayed.
@@ -381,7 +492,13 @@ def build_sheets_payload(grid: dict[str, Any]) -> dict[str, Any]:
     return {
         "valueInputOption": "USER_ENTERED",
         "data": [
-            {"range": f"{name}!A1", "values": [[_sheets_value(cell) for cell in row] for row in grid["sheets"][name]]}
+            {
+                "range": f"{name}!A1",
+                "values": [
+                    [_sheets_value(cell) for cell in row]
+                    for row in grid["sheets"][name]
+                ],
+            }
             for name in SHEETS
         ],
     }

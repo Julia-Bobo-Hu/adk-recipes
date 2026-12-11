@@ -21,16 +21,17 @@ module calls the Sheets API.
 from __future__ import annotations
 
 import argparse
+import io
+import sys
+import xml.etree.ElementTree as ET
+import zipfile
 from collections.abc import Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-import io
+from itertools import pairwise
 from pathlib import Path
-import sys
 from typing import Any
 from xml.sax.saxutils import escape
-import xml.etree.ElementTree as ET
-import zipfile
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 if str(SKILL_ROOT) not in sys.path:
@@ -63,7 +64,9 @@ OIL_CELL = "Scenario_Control!$B$3"
 # the direction of move each figure is stated for, then the further rate moves a filing states.
 RATE_STATED_FOR_COLUMN = "R"
 OIL_STATED_FOR_COLUMN = "S"
-_FIRST_OTHER_MOVE_COLUMN = 20  # column T; each further stated move takes two columns
+_FIRST_OTHER_MOVE_COLUMN = (
+    20  # column T; each further stated move takes two columns
+)
 FIXED_MODEL_COLUMNS = 19  # A to S
 
 
@@ -94,10 +97,8 @@ def _curve(points: list[_CellPoint], move: str, within: str) -> str:
     formula = f"{last.figure_ref}*({move}/{last.move_ref})"
     if len(points) == 1:
         return formula
-    for low, high in reversed(list(zip(points, points[1:]))):
-        between = (
-            f"{low.figure_ref}+({high.figure_ref}-{low.figure_ref})*({move}-{low.move_ref})/({high.move_ref}-{low.move_ref})"
-        )
+    for low, high in reversed(list(pairwise(points))):
+        between = f"{low.figure_ref}+({high.figure_ref}-{low.figure_ref})*({move}-{low.move_ref})/({high.move_ref}-{low.move_ref})"
         formula = f"IF({move}{within}{high.move_ref},{between},{formula})"
     return f"IF({move}{within}{first.move_ref},{first.figure_ref}*({move}/{first.move_ref}),{formula})"
 
@@ -108,7 +109,12 @@ def _beyond(points: list[_CellPoint], move: str, past: str) -> str:
     return f"AND({last.figure_ref}<>0,{move}{past}2*{last.move_ref})"
 
 
-def _stated_rate_formulas(r: str, rate_basis: Decimal, rate_either: bool, other_moves: Sequence[Decimal]) -> tuple[str, str]:
+def _stated_rate_formulas(
+    r: str,
+    rate_basis: Decimal,
+    rate_either: bool,
+    other_moves: Sequence[Decimal],
+) -> tuple[str, str]:
     """The rate figure and the 2x test of a row whose filing states a figure for more than one rate move.
 
     A direction with no stated move reads the other direction's moves at the opposite move and
@@ -119,15 +125,35 @@ def _stated_rate_formulas(r: str, rate_basis: Decimal, rate_either: bool, other_
         points.append(_CellPoint(-rate_basis, f"(-C{r})", f"(-D{r})"))
     for position, other in enumerate(other_moves):
         move_column, figure_column = other_move_columns(position)
-        points.append(_CellPoint(other, f"{move_column}{r}", f"{figure_column}{r}"))
-    up = sorted((point for point in points if point.move > 0), key=lambda point: point.move)
-    down = sorted((point for point in points if point.move < 0), key=lambda point: -point.move)
+        points.append(
+            _CellPoint(other, f"{move_column}{r}", f"{figure_column}{r}")
+        )
+    up = sorted(
+        (point for point in points if point.move > 0),
+        key=lambda point: point.move,
+    )
+    down = sorted(
+        (point for point in points if point.move < 0),
+        key=lambda point: -point.move,
+    )
 
     opposite = f"(-{RATE_CELL})"
-    increase = _curve(up, RATE_CELL, "<=") if up else f"-({_curve(down, opposite, '>=')})"
-    decrease = _curve(down, RATE_CELL, ">=") if down else f"-({_curve(up, opposite, '<=')})"
-    beyond_up = _beyond(up, RATE_CELL, ">") if up else _beyond(down, opposite, "<")
-    beyond_down = _beyond(down, RATE_CELL, "<") if down else _beyond(up, opposite, ">")
+    increase = (
+        _curve(up, RATE_CELL, "<=")
+        if up
+        else f"-({_curve(down, opposite, '>=')})"
+    )
+    decrease = (
+        _curve(down, RATE_CELL, ">=")
+        if down
+        else f"-({_curve(up, opposite, '<=')})"
+    )
+    beyond_up = (
+        _beyond(up, RATE_CELL, ">") if up else _beyond(down, opposite, "<")
+    )
+    beyond_down = (
+        _beyond(down, RATE_CELL, "<") if down else _beyond(up, opposite, ">")
+    )
     return (
         f'IF(C{r}="",0,IF({RATE_CELL}>0,{increase},{decrease}))',
         f'IF(C{r}="",FALSE,IF({RATE_CELL}>0,{beyond_up},{beyond_down}))',
@@ -160,7 +186,9 @@ def row_formulas(
     """
     r = str(row)
     if other_moves and rate_basis:
-        rate_figure, rate_beyond = _stated_rate_formulas(r, rate_basis, rate_either, other_moves)
+        rate_figure, rate_beyond = _stated_rate_formulas(
+            r, rate_basis, rate_either, other_moves
+        )
     else:
         rate_figure = f'IF(C{r}="",0,D{r}*({RATE_CELL}/C{r}))'
         rate_beyond = f'IF(C{r}="",FALSE,AND(D{r}<>0,ABS({RATE_CELL}/C{r})>2))'
@@ -185,7 +213,10 @@ def row_formulas(
 
 def guardrail_status(holding: dict[str, Any]) -> str:
     """The value column O shows for a holding: what the engine flagged, in the workbook's words."""
-    beyond, direction = holding["extrapolation_warning"], holding["direction_warning"]
+    beyond, direction = (
+        holding["extrapolation_warning"],
+        holding["direction_warning"],
+    )
     if beyond and direction:
         return BEYOND_AND_DIRECTION
     if beyond:
@@ -195,14 +226,21 @@ def guardrail_status(holding: dict[str, Any]) -> str:
     return NON_COMPARABLE if holding["non_comparable_warning"] else WITHIN_LIMIT
 
 
-def _row_formulas_for(row: int | str, holding: dict[str, Any]) -> dict[str, str]:
+def _row_formulas_for(
+    row: int | str, holding: dict[str, Any]
+) -> dict[str, str]:
     """``row_formulas`` for one holding of an analysis."""
     basis = holding["disclosed_basis"]
     return row_formulas(
         row,
-        rate_basis=Decimal(basis["rate_basis_bps"]) if basis["rate_basis_bps"] is not None else None,
+        rate_basis=Decimal(basis["rate_basis_bps"])
+        if basis["rate_basis_bps"] is not None
+        else None,
         rate_either=basis["rate_direction"] == fsi_engine.DIRECTION_EITHER,
-        other_moves=[Decimal(other["move_bps"]) for other in basis["rate_other_stated_moves"]],
+        other_moves=[
+            Decimal(other["move_bps"])
+            for other in basis["rate_other_stated_moves"]
+        ],
     )
 
 
@@ -215,9 +253,17 @@ def build_formula_grid(analysis: dict[str, Any]) -> dict[str, Any]:
         r_str = str(idx)
         # The further rate moves a filing states a figure for, each with the two cells that hold it.
         other_moves = []
-        for position, other in enumerate(h["disclosed_basis"]["rate_other_stated_moves"]):
+        for position, other in enumerate(
+            h["disclosed_basis"]["rate_other_stated_moves"]
+        ):
             move_column, figure_column = other_move_columns(position)
-            other_moves.append({**other, "move_cell": f"{move_column}{r_str}", "figure_cell": f"{figure_column}{r_str}"})
+            other_moves.append(
+                {
+                    **other,
+                    "move_cell": f"{move_column}{r_str}",
+                    "figure_cell": f"{figure_column}{r_str}",
+                }
+            )
         rows.append(
             {
                 "excel_row": idx,
@@ -234,14 +280,29 @@ def build_formula_grid(analysis: dict[str, Any]) -> dict[str, Any]:
                     f"J{r_str}": h["scaled_impact"]["tax_rate_applied"],
                     f"L{r_str}": h["xbrl"]["diluted_shares_m"],
                     f"N{r_str}": h["xbrl"]["diluted_eps"],
-                    f"P{r_str}": NON_COMPARABLE if h["non_comparable_warning"] else BASIS_OK,
+                    f"P{r_str}": NON_COMPARABLE
+                    if h["non_comparable_warning"]
+                    else BASIS_OK,
                     # The direction of move each figure is stated for: increase, decrease or either.
-                    f"{RATE_STATED_FOR_COLUMN}{r_str}": h["disclosed_basis"]["rate_stated_for"],
-                    f"{OIL_STATED_FOR_COLUMN}{r_str}": h["disclosed_basis"]["oil_stated_for"],
-                    **{other["move_cell"]: other["move_bps"] for other in other_moves},
-                    **{other["figure_cell"]: other["pre_tax_m"] for other in other_moves},
+                    f"{RATE_STATED_FOR_COLUMN}{r_str}": h["disclosed_basis"][
+                        "rate_stated_for"
+                    ],
+                    f"{OIL_STATED_FOR_COLUMN}{r_str}": h["disclosed_basis"][
+                        "oil_stated_for"
+                    ],
+                    **{
+                        other["move_cell"]: other["move_bps"]
+                        for other in other_moves
+                    },
+                    **{
+                        other["figure_cell"]: other["pre_tax_m"]
+                        for other in other_moves
+                    },
                 },
-                "formulas": {f"{column}{r_str}": formula for column, formula in _row_formulas_for(idx, h).items()},
+                "formulas": {
+                    f"{column}{r_str}": formula
+                    for column, formula in _row_formulas_for(idx, h).items()
+                },
                 "evaluated": {
                     "rate_scaled_m": h["scaled_impact"]["rate_pre_tax_m"],
                     "oil_scaled_m": h["scaled_impact"]["oil_pre_tax_m"],
@@ -263,7 +324,9 @@ def build_formula_grid(analysis: dict[str, Any]) -> dict[str, Any]:
     end_row = 4 + len(rows)
     return {
         # How many pairs of columns the further stated rate moves take in this book (0 in most books).
-        "other_move_slots": max((len(row["other_stated_moves"]) for row in rows), default=0),
+        "other_move_slots": max(
+            (len(row["other_stated_moves"]) for row in rows), default=0
+        ),
         "scenario_cells": {
             "Scenario_Control!B2": scenario["rate_bps"],
             "Scenario_Control!B3": scenario["oil_pct"],
@@ -318,7 +381,11 @@ def _basis_cell(value: Any) -> dict[str, Any]:
 def _other_move_refs(row: dict[str, Any], slots: int) -> list[str]:
     """The cells of a model row that hold further stated rate moves, for every slot of the book."""
     excel_row = row["excel_row"]
-    return [f"{column}{excel_row}" for position in range(slots) for column in other_move_columns(position)]
+    return [
+        f"{column}{excel_row}"
+        for position in range(slots)
+        for column in other_move_columns(position)
+    ]
 
 
 def _scenario_note(scenario: dict[str, Any]) -> str:
@@ -360,11 +427,31 @@ def export_workbook_bytes(
 
     # Sheet 1: Scenario_Control
     sheet1_rows: list[list[dict[str, Any]]] = [
-        [{"value": "FSI Capital Markets Analyst — Scenario Control"}, {"value": "Value"}, {"value": "Units / Governance"}],
-        [{"value": "Interest Rate Shock"}, {"kind": "num", "value": sc["rate_bps"]}, {"value": "bps parallel shift"}],
-        [{"value": "Crude / Jet Fuel Shock"}, {"kind": "num", "value": sc["oil_pct"]}, {"value": "% commodity move"}],
-        [{"value": "Scenario Label"}, {"value": sc["label"]}, {"value": _scenario_note(sc)}],
-        [{"value": "Packet SHA-256"}, {"value": analysis["governance"]["packet_sha256"]}, {"value": analysis["governance"]["approval_phrase"]}],
+        [
+            {"value": "FSI Capital Markets Analyst — Scenario Control"},
+            {"value": "Value"},
+            {"value": "Units / Governance"},
+        ],
+        [
+            {"value": "Interest Rate Shock"},
+            {"kind": "num", "value": sc["rate_bps"]},
+            {"value": "bps parallel shift"},
+        ],
+        [
+            {"value": "Crude / Jet Fuel Shock"},
+            {"kind": "num", "value": sc["oil_pct"]},
+            {"value": "% commodity move"},
+        ],
+        [
+            {"value": "Scenario Label"},
+            {"value": sc["label"]},
+            {"value": _scenario_note(sc)},
+        ],
+        [
+            {"value": "Packet SHA-256"},
+            {"value": analysis["governance"]["packet_sha256"]},
+            {"value": analysis["governance"]["approval_phrase"]},
+        ],
     ]
 
     # Sheet 2: Portfolio_Shock_Model
@@ -390,10 +477,20 @@ def export_workbook_bytes(
         "Oil Figure Stated For (direction of move)",
     ]
     for position in range(grid["other_move_slots"]):
-        headers += [f"Other Stated Rate Move {position + 1} (bps)", f"Filing's Figure For Move {position + 1} ($M)"]
+        headers += [
+            f"Other Stated Rate Move {position + 1} (bps)",
+            f"Filing's Figure For Move {position + 1} ($M)",
+        ]
     sheet2_rows: list[list[dict[str, Any]]] = [
-        [{"value": f"Book: {analysis['book_label']}"}, {"value": f"As-Of: {analysis['governance']['as_of_utc']}"}],
-        [{"value": "Every output column (G, H, I, K, M, O) is computed dynamically from Scenario_Control!$B$2:$B$3."}],
+        [
+            {"value": f"Book: {analysis['book_label']}"},
+            {"value": f"As-Of: {analysis['governance']['as_of_utc']}"},
+        ],
+        [
+            {
+                "value": "Every output column (G, H, I, K, M, O) is computed dynamically from Scenario_Control!$B$2:$B$3."
+            }
+        ],
         [
             {
                 "value": (
@@ -423,13 +520,33 @@ def export_workbook_bytes(
                 _basis_cell(inp[f"D{er}"]),
                 _basis_cell(inp[f"E{er}"]),
                 _basis_cell(inp[f"F{er}"]),
-                {"kind": "formula", "formula": frm[f"G{er}"], "cached": ev["rate_scaled_m"]},
-                {"kind": "formula", "formula": frm[f"H{er}"], "cached": ev["oil_scaled_m"]},
-                {"kind": "formula", "formula": frm[f"I{er}"], "cached": ev["total_pre_tax_m"]},
+                {
+                    "kind": "formula",
+                    "formula": frm[f"G{er}"],
+                    "cached": ev["rate_scaled_m"],
+                },
+                {
+                    "kind": "formula",
+                    "formula": frm[f"H{er}"],
+                    "cached": ev["oil_scaled_m"],
+                },
+                {
+                    "kind": "formula",
+                    "formula": frm[f"I{er}"],
+                    "cached": ev["total_pre_tax_m"],
+                },
                 {"kind": "num", "value": inp[f"J{er}"]},
-                {"kind": "formula", "formula": frm[f"K{er}"], "cached": ev["after_tax_m"]},
+                {
+                    "kind": "formula",
+                    "formula": frm[f"K{er}"],
+                    "cached": ev["after_tax_m"],
+                },
                 {"kind": "num", "value": inp[f"L{er}"]},
-                {"kind": "formula", "formula": frm[f"M{er}"], "cached": ev["eps_delta"]},
+                {
+                    "kind": "formula",
+                    "formula": frm[f"M{er}"],
+                    "cached": ev["eps_delta"],
+                },
                 {"kind": "num", "value": inp[f"N{er}"]},
                 {
                     "kind": "formula",
@@ -442,20 +559,31 @@ def export_workbook_bytes(
                     "value": (
                         f"{r['citation_doc_id']} | rate ({r['rate_status']}): {r['rate_section']} | "
                         f"oil ({r['oil_status']}): {r['oil_section']}"
-                        + "".join(f" | {note}" for note in r["conversion_notes"])
+                        + "".join(
+                            f" | {note}" for note in r["conversion_notes"]
+                        )
                     )
                 },
                 {"value": inp[f"{RATE_STATED_FOR_COLUMN}{er}"] or ""},
                 {"value": inp[f"{OIL_STATED_FOR_COLUMN}{er}"] or ""},
-                *(_basis_cell(inp.get(ref)) for ref in _other_move_refs(r, grid["other_move_slots"])),
+                *(
+                    _basis_cell(inp.get(ref))
+                    for ref in _other_move_refs(r, grid["other_move_slots"])
+                ),
             ]
         )
 
     end_row = 4 + len(grid["rows"])
     # The engine reports only the combined total, so the saved values of the two factor
     # totals are summed here from the same row values their SUM formulas add up.
-    rate_total_m = sum((Decimal(r["evaluated"]["rate_scaled_m"]) for r in grid["rows"]), Decimal("0"))
-    oil_total_m = sum((Decimal(r["evaluated"]["oil_scaled_m"]) for r in grid["rows"]), Decimal("0"))
+    rate_total_m = sum(
+        (Decimal(r["evaluated"]["rate_scaled_m"]) for r in grid["rows"]),
+        Decimal("0"),
+    )
+    oil_total_m = sum(
+        (Decimal(r["evaluated"]["oil_scaled_m"]) for r in grid["rows"]),
+        Decimal("0"),
+    )
     sheet2_rows.append(
         [
             {"value": "TOTAL"},
@@ -464,25 +592,39 @@ def export_workbook_bytes(
             {"value": ""},
             {"value": ""},
             {"value": ""},
-            {"kind": "formula", "formula": f"SUM(G5:G{end_row})", "cached": fsi_engine.q2(rate_total_m)},
-            {"kind": "formula", "formula": f"SUM(H5:H{end_row})", "cached": fsi_engine.q2(oil_total_m)},
+            {
+                "kind": "formula",
+                "formula": f"SUM(G5:G{end_row})",
+                "cached": fsi_engine.q2(rate_total_m),
+            },
+            {
+                "kind": "formula",
+                "formula": f"SUM(H5:H{end_row})",
+                "cached": fsi_engine.q2(oil_total_m),
+            },
             {
                 "kind": "formula",
                 "formula": f"SUM(I5:I{end_row})",
-                "cached": analysis["portfolio_totals"]["aggregate_pre_tax_impact_m"],
+                "cached": analysis["portfolio_totals"][
+                    "aggregate_pre_tax_impact_m"
+                ],
             },
             {"value": ""},
             {
                 "kind": "formula",
                 "formula": f"SUM(K5:K{end_row})",
-                "cached": analysis["portfolio_totals"]["aggregate_after_tax_impact_m"],
+                "cached": analysis["portfolio_totals"][
+                    "aggregate_after_tax_impact_m"
+                ],
             },
             {"value": ""},
             {"value": ""},
             {"value": ""},
             {"value": ""},
             {"value": ""},
-            {"value": "Cached values come from the Decimal engine; the formulas recompute in a spreadsheet"},
+            {
+                "value": "Cached values come from the Decimal engine; the formulas recompute in a spreadsheet"
+            },
         ]
     )
 
@@ -534,7 +676,7 @@ def export_workbook_bytes(
         ]
     ]
     for h in analysis["holdings"]:
-        for p, prefix in zip(h["provenance"], ("Rate", "Oil")):
+        for p, prefix in zip(h["provenance"], ("Rate", "Oil"), strict=True):
             common = [
                 {"value": h["ticker"]},
                 {"value": p["factor"]},
@@ -546,7 +688,11 @@ def export_workbook_bytes(
             sheet4_rows.append(
                 [
                     *common,
-                    {"value": "quoted" if p.get("verbatim_quote") else "no passage"},
+                    {
+                        "value": "quoted"
+                        if p.get("verbatim_quote")
+                        else "no passage"
+                    },
                     {"value": p["filing_section"]},
                     {"value": p.get("verbatim_quote", "")},
                     {"value": _provenance_note(h, prefix)},
@@ -583,24 +729,51 @@ def inspect_xlsx_formulas(xlsx_bytes: bytes) -> dict[str, Any]:
     ns = {"s": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
     with zipfile.ZipFile(io.BytesIO(xlsx_bytes), "r") as zf:
         sheet2_xml = zf.read("xl/worksheets/sheet2.xml")
-    root = ET.fromstring(sheet2_xml)
+    root = ET.fromstring(sheet2_xml)  # noqa: S314 - parses workbook XML generated by this module
     formulas = [el.text or "" for el in root.findall(".//s:f", ns)]
     return {
         "formula_cell_count": len(formulas),
-        "has_scenario_sheet_refs": any("Scenario_Control!$B$2" in f for f in formulas),
+        "has_scenario_sheet_refs": any(
+            "Scenario_Control!$B$2" in f for f in formulas
+        ),
         "sample_formulas": formulas[:6],
     }
 
 
-def build_google_sheets_batch_payload(analysis: dict[str, Any]) -> dict[str, Any]:
+def build_google_sheets_batch_payload(
+    analysis: dict[str, Any],
+) -> dict[str, Any]:
     """Build a Google Sheets API v4 `spreadsheets.values.batchUpdate` USER_ENTERED payload."""
     grid = build_formula_grid(analysis)
     holdings = {holding["ticker"]: holding for holding in analysis["holdings"]}
     values: list[list[Any]] = [
-        ["Ticker", "Company", "Rate Basis (bps)", "Rate Impact ($M)", "Oil Basis (%)", "Oil Impact ($M)", "Scaled Rate ($M)", "Scaled Oil ($M)", "Total Pre-Tax ($M)", "Tax Rate", "After-Tax ($M)", "Diluted Shares (M)", "dEPS ($/sh)", "FY EPS", "Guardrail", "Basis Check", "Tax Rate Basis", "Rate Stated For", "Oil Stated For"],
+        [
+            "Ticker",
+            "Company",
+            "Rate Basis (bps)",
+            "Rate Impact ($M)",
+            "Oil Basis (%)",
+            "Oil Impact ($M)",
+            "Scaled Rate ($M)",
+            "Scaled Oil ($M)",
+            "Total Pre-Tax ($M)",
+            "Tax Rate",
+            "After-Tax ($M)",
+            "Diluted Shares (M)",
+            "dEPS ($/sh)",
+            "FY EPS",
+            "Guardrail",
+            "Basis Check",
+            "Tax Rate Basis",
+            "Rate Stated For",
+            "Oil Stated For",
+        ],
     ]
     for position in range(grid["other_move_slots"]):
-        values[0] += [f"Other Rate Move {position + 1} (bps)", f"Filing's Figure {position + 1} ($M)"]
+        values[0] += [
+            f"Other Rate Move {position + 1} (bps)",
+            f"Filing's Figure {position + 1} ($M)",
+        ]
 
     def number_or_blank(value: Any) -> Any:
         return "" if value is None else float(value)
@@ -609,10 +782,19 @@ def build_google_sheets_batch_payload(analysis: dict[str, Any]) -> dict[str, Any
         """Which rate column J holds: the filing's effective rate, or the engine's note when it applied another."""
         if row["tax_rate_basis"] != fsi_engine.TAX_BASIS_STATUTORY:
             return "XBRL effective tax rate"
-        return next((note for note in row["conversion_notes"] if note.startswith("Tax:")), "US federal statutory rate")
+        return next(
+            (
+                note
+                for note in row["conversion_notes"]
+                if note.startswith("Tax:")
+            ),
+            "US federal statutory rate",
+        )
 
     for r in grid["rows"]:
-        er = r["excel_row"] - 3  # Offset for compact Google Sheet starting at row 2
+        er = (
+            r["excel_row"] - 3
+        )  # Offset for compact Google Sheet starting at row 2
         inp = r["inputs"]
         old_er = r["excel_row"]
         # The same formulas as the workbook, for the row the holding has in the Sheet.
@@ -638,7 +820,10 @@ def build_google_sheets_batch_payload(analysis: dict[str, Any]) -> dict[str, Any
                 tax_rate_basis(r),
                 inp[f"{RATE_STATED_FOR_COLUMN}{old_er}"] or "",
                 inp[f"{OIL_STATED_FOR_COLUMN}{old_er}"] or "",
-                *(number_or_blank(inp.get(ref)) for ref in _other_move_refs(r, grid["other_move_slots"])),
+                *(
+                    number_or_blank(inp.get(ref))
+                    for ref in _other_move_refs(r, grid["other_move_slots"])
+                ),
             ]
         )
     return {
@@ -648,8 +833,14 @@ def build_google_sheets_batch_payload(analysis: dict[str, Any]) -> dict[str, Any
                 "range": "Scenario_Control!A1:B3",
                 "values": [
                     ["Parameter", "Shock"],
-                    ["Interest Rate Shock (bps)", float(analysis["scenario"]["rate_bps"])],
-                    ["Oil / Fuel Shock (%)", float(analysis["scenario"]["oil_pct"])],
+                    [
+                        "Interest Rate Shock (bps)",
+                        float(analysis["scenario"]["rate_bps"]),
+                    ],
+                    [
+                        "Oil / Fuel Shock (%)",
+                        float(analysis["scenario"]["oil_pct"]),
+                    ],
                 ],
             },
             {"range": "Portfolio_Shock_Model!A1", "values": values},
@@ -704,16 +895,24 @@ _STYLES_XML = """<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Export the live-formula Form 10-K .xlsx model")
+    parser = argparse.ArgumentParser(
+        description="Export the live-formula Form 10-K .xlsx model"
+    )
     parser.add_argument("--book", default="next27_flagship")
     parser.add_argument("--scenario", default="fed_up_50_oil_spike")
     parser.add_argument(
         "--output",
-        default=str(fsi_engine.SKILL_ROOT / "_output" / "sp500_read_the_fine_print_model.xlsx"),
+        default=str(
+            fsi_engine.SKILL_ROOT
+            / "_output"
+            / "sp500_read_the_fine_print_model.xlsx"
+        ),
     )
     args = parser.parse_args()
 
-    xlsx_bytes, grid = export_workbook_bytes(args.book, scenario_id=args.scenario)
+    xlsx_bytes, grid = export_workbook_bytes(
+        args.book, scenario_id=args.scenario
+    )
     out_path = Path(args.output)
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_bytes(xlsx_bytes)

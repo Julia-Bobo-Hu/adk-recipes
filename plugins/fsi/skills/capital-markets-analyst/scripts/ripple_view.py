@@ -15,9 +15,9 @@ It imports neither the MCP SDK nor ADK, so the workstation can use it without th
 
 from __future__ import annotations
 
+import re
 from decimal import Decimal
 from pathlib import Path
-import re
 from typing import Annotated, Any
 
 from pydantic import BaseModel, BeforeValidator, Field
@@ -43,7 +43,12 @@ DEFAULT_BOOK_ID = "next27_flagship"
 DEFAULT_RATE_BPS = "50"
 DEFAULT_OIL_PCT = "25"
 
-_GOVERNANCE_KEYS = ("packet_sha256", "source_posture", "data_notice", "as_of_utc")
+_GOVERNANCE_KEYS = (
+    "packet_sha256",
+    "source_posture",
+    "data_notice",
+    "as_of_utc",
+)
 
 
 def _decimal_text(value: Any) -> Any:
@@ -54,7 +59,9 @@ def _decimal_text(value: Any) -> Any:
     exactly; it never takes part in arithmetic as a binary float.
     """
     if isinstance(value, bool):
-        raise ValueError("must be a decimal number such as '25' or '-20', not a boolean")
+        raise ValueError(
+            "must be a decimal number such as '25' or '-20', not a boolean"
+        )
     if isinstance(value, (int, float)):
         return str(value)
     return value
@@ -74,7 +81,9 @@ class RippleViewError(ValueError):
 class RippleView(BaseModel):
     """Structured result of the ripple-graph tool: the fields the view renders."""
 
-    book_id: str = Field(description="Identifier of the covered book that was analysed.")
+    book_id: str = Field(
+        description="Identifier of the covered book that was analysed."
+    )
     book_label: str = Field(description="Display name of that book.")
     books: list[dict[str, Any]] = Field(
         description="Every covered book (id, label, tickers), so the view can offer a book selector."
@@ -112,7 +121,11 @@ class RippleView(BaseModel):
 def list_books(dataset: dict[str, Any]) -> list[dict[str, Any]]:
     """Covered books in dataset order."""
     return [
-        {"id": book_id, "label": book["label"], "tickers": list(book["tickers"])}
+        {
+            "id": book_id,
+            "label": book["label"],
+            "tickers": list(book["tickers"]),
+        }
         for book_id, book in dataset["books"].items()
     ]
 
@@ -120,7 +133,12 @@ def list_books(dataset: dict[str, Any]) -> list[dict[str, Any]]:
 def list_scenario_presets(dataset: dict[str, Any]) -> list[dict[str, Any]]:
     """Named scenarios bundled with the dataset, with their shocks as decimal strings."""
     return [
-        {"id": preset["id"], "label": preset["label"], "rate_bps": str(preset["rate_bps"]), "oil_pct": str(preset["oil_pct"])}
+        {
+            "id": preset["id"],
+            "label": preset["label"],
+            "rate_bps": str(preset["rate_bps"]),
+            "oil_pct": str(preset["oil_pct"]),
+        }
         for preset in dataset["scenarios"]
     ]
 
@@ -133,7 +151,9 @@ def _normalized(text: str) -> str:
 def describe_books(dataset: dict[str, Any] | None = None) -> str:
     """The covered books as ``id (display name)``, for a parameter description or an error message."""
     data = dataset or fsi_engine.load_sample_book()
-    return "; ".join(f"{book['id']} ({book['label']})" for book in list_books(data))
+    return "; ".join(
+        f"{book['id']} ({book['label']})" for book in list_books(data)
+    )
 
 
 def resolve_book_id(book_id: str = "", book_name: str = "") -> str:
@@ -148,7 +168,10 @@ def resolve_book_id(book_id: str = "", book_name: str = "") -> str:
             or when the two values name different books.
     """
     dataset = fsi_engine.load_sample_book()
-    names = {book["id"]: (_normalized(book["id"]), _normalized(book["label"])) for book in list_books(dataset)}
+    names = {
+        book["id"]: (_normalized(book["id"]), _normalized(book["label"]))
+        for book in list_books(dataset)
+    }
 
     def find(text: str) -> str | None:
         wanted = _normalized(str(text))
@@ -157,11 +180,22 @@ def resolve_book_id(book_id: str = "", book_name: str = "") -> str:
         exact = [found for found, forms in names.items() if wanted in forms]
         if len(exact) == 1:
             return exact[0]
-        partial = [found for found, (_, label) in names.items() if wanted in label or label in wanted]
+        partial = [
+            found
+            for found, (_, label) in names.items()
+            if wanted in label or label in wanted
+        ]
         if len(partial) == 1:
             return partial[0]
-        problem = "matches more than one covered book" if partial else "is not a covered book"
-        raise RippleViewError("unknown_book", f"'{text}' {problem}. Covered books: {describe_books(dataset)}.")
+        problem = (
+            "matches more than one covered book"
+            if partial
+            else "is not a covered book"
+        )
+        raise RippleViewError(
+            "unknown_book",
+            f"'{text}' {problem}. Covered books: {describe_books(dataset)}.",
+        )
 
     by_id, by_name = find(book_id), find(book_name)
     if by_id and by_name and by_id != by_name:
@@ -185,13 +219,22 @@ def build_ripple_view(
             is not a plain decimal number (``invalid_input``).
     """
     try:
-        shocks = [str(_decimal_text(value)).strip() for value in (rate_bps, oil_pct)]
+        shocks = [
+            str(_decimal_text(value)).strip() for value in (rate_bps, oil_pct)
+        ]
     except ValueError as exc:
-        raise RippleViewError("invalid_input", f"rate_bps and oil_pct {exc}.") from exc
-    params = tools.BookShockParams(book_id=str(book_id).strip(), rate_bps=shocks[0], oil_pct=shocks[1])
+        raise RippleViewError(
+            "invalid_input", f"rate_bps and oil_pct {exc}."
+        ) from exc
+    params = tools.BookShockParams(
+        book_id=str(book_id).strip(), rate_bps=shocks[0], oil_pct=shocks[1]
+    )
     result = tools.run_portfolio_shock_analysis(params)
     if result.get("status") != "ok":
-        raise RippleViewError(str(result.get("error_code", "error")), str(result.get("message", "Analysis failed.")))
+        raise RippleViewError(
+            str(result.get("error_code", "error")),
+            str(result.get("message", "Analysis failed.")),
+        )
 
     governance = result["governance"]
     dataset = fsi_engine.load_sample_book()
@@ -223,7 +266,10 @@ def format_signed(value: str) -> str:
 def has_convertible_figure(holding: dict[str, Any]) -> bool:
     """True when the filing states an annual income-statement sensitivity for at least one factor."""
     basis = holding["disclosed_basis"]
-    return fsi_engine.STATUS_INCOME_STATEMENT in (basis["rate_status"], basis["oil_status"])
+    return fsi_engine.STATUS_INCOME_STATEMENT in (
+        basis["rate_status"],
+        basis["oil_status"],
+    )
 
 
 def summarize_for_model(view: dict[str, Any]) -> str:
@@ -237,8 +283,12 @@ def summarize_for_model(view: dict[str, Any]) -> str:
     governance = view["governance"]
     graph = view["contagion_graph"]
     holdings = view["holdings"]
-    converted = [holding for holding in holdings if has_convertible_figure(holding)]
-    unconverted = [holding for holding in holdings if not has_convertible_figure(holding)]
+    converted = [
+        holding for holding in holdings if has_convertible_figure(holding)
+    ]
+    unconverted = [
+        holding for holding in holdings if not has_convertible_figure(holding)
+    ]
     # The total adds only the holdings with a figure, so the sentence that states it says how many those are.
     sum_scope = (
         f"Sum over the {len(converted)} of {totals['holdings_count']} holdings whose filing states a convertible figure"
@@ -257,7 +307,11 @@ def summarize_for_model(view: dict[str, Any]) -> str:
     ]
     for holding in converted:
         impact = holding["scaled_impact"]
-        flag = " Extrapolated: the shock is more than 2x the disclosed basis." if holding["extrapolation_warning"] else ""
+        flag = (
+            " Extrapolated: the shock is more than 2x the disclosed basis."
+            if holding["extrapolation_warning"]
+            else ""
+        )
         lines.append(
             f"- {holding['ticker']} ({holding['name']}): pre-tax {format_decimal(impact['total_pre_tax_m'])} USD million, "
             f"after-tax {format_decimal(impact['after_tax_m'])} USD million, diluted EPS {impact['eps_delta']} USD per share. "
@@ -266,7 +320,10 @@ def summarize_for_model(view: dict[str, Any]) -> str:
         for warning in holding["direction_flags"]:
             lines.append(f"  Warning on {holding['ticker']}: {warning}")
         # How each figure was obtained, then the notes on the conversion to after-tax earnings and EPS.
-        for note in [*holding["method_notes"], *holding.get("conversion_notes", [])]:
+        for note in [
+            *holding["method_notes"],
+            *holding.get("conversion_notes", []),
+        ]:
             lines.append(f"  Note on {holding['ticker']}: {note}")
     lines.append("")
     lines.append(
@@ -275,9 +332,13 @@ def summarize_for_model(view: dict[str, Any]) -> str:
     )
     for holding in unconverted:
         basis = holding["disclosed_basis"]
-        lines.append(f"- {holding['ticker']} ({holding['name']}): rate {basis['rate_status']}, oil {basis['oil_status']}.")
+        lines.append(
+            f"- {holding['ticker']} ({holding['name']}): rate {basis['rate_status']}, oil {basis['oil_status']}."
+        )
     lines.append("")
-    lines.append(f"Disclosed customer and supplier links ({len(graph['edges'])}):")
+    lines.append(
+        f"Disclosed customer and supplier links ({len(graph['edges'])}):"
+    )
     for edge in graph["edges"]:
         share = (
             f"{edge['revenue_share_pct']}% revenue share disclosed"
@@ -319,9 +380,14 @@ def call_tool_result(
     """
     try:
         # The book may be given by id or by display name; a name that fits no book is an error, never the default.
-        view = build_ripple_view(resolve_book_id(book_id, book_name), rate_bps, oil_pct)
+        view = build_ripple_view(
+            resolve_book_id(book_id, book_name), rate_bps, oil_pct
+        )
     except RippleViewError as exc:
-        return {"content": [{"type": "text", "text": f"{exc.code}: {exc}"}], "isError": True}
+        return {
+            "content": [{"type": "text", "text": f"{exc.code}: {exc}"}],
+            "isError": True,
+        }
     return {
         "content": [{"type": "text", "text": summarize_for_model(view)}],
         "structuredContent": view,
@@ -343,11 +409,15 @@ def load_app_html(path: Path | None = None) -> str:
     if not raw.strip():
         raise ValueError(f"{target} is empty.")
     if len(raw) > MAX_APP_HTML_BYTES:
-        raise ValueError(f"{target} is {len(raw)} bytes; MCP Apps hosts accept at most {MAX_APP_HTML_BYTES}.")
+        raise ValueError(
+            f"{target} is {len(raw)} bytes; MCP Apps hosts accept at most {MAX_APP_HTML_BYTES}."
+        )
     return raw.decode("utf-8")
 
 
-def build_brief(book_id: str = DEFAULT_BOOK_ID, tickers_csv: str = "") -> dict[str, Any]:
+def build_brief(
+    book_id: str = DEFAULT_BOOK_ID, tickers_csv: str = ""
+) -> dict[str, Any]:
     """Three fiscal years of reported figures, and the period-over-period figure, of up to four companies.
 
     The view draws this when the user asks for a brief of the selected issuer or link. The values
@@ -358,18 +428,37 @@ def build_brief(book_id: str = DEFAULT_BOOK_ID, tickers_csv: str = "") -> dict[s
         RippleViewError: ``invalid_input`` when no ticker is given, or the error of the
             reported-figures tool when none of the tickers has figures.
     """
-    tickers = [part.strip().upper() for part in str(tickers_csv).replace(";", ",").split(",") if part.strip()]
+    tickers = [
+        part.strip().upper()
+        for part in str(tickers_csv).replace(";", ",").split(",")
+        if part.strip()
+    ]
     tickers = tickers[:MAX_BRIEF_TICKERS]
     if not tickers:
-        raise RippleViewError("invalid_input", "tickers_csv must name at least one ticker.")
-    reported = tools.get_reported_financials(tools.ReportedFinancialsParams(tickers=tickers, fiscal_years=3))
+        raise RippleViewError(
+            "invalid_input", "tickers_csv must name at least one ticker."
+        )
+    reported = tools.get_reported_financials(
+        tools.ReportedFinancialsParams(tickers=tickers, fiscal_years=3)
+    )
     if reported.get("status") != "ok" or not reported.get("companies"):
         raise RippleViewError(
             str(reported.get("error_code", "not_available")),
-            str(reported.get("message", f"No reported figures are available for {', '.join(tickers)}.")),
+            str(
+                reported.get(
+                    "message",
+                    f"No reported figures are available for {', '.join(tickers)}.",
+                )
+            ),
         )
-    deltas = tools.evaluate_book_filing_deltas(tools.FilingDeltaParams(book_id=str(book_id).strip()))
-    delta_rows = {row["ticker"]: row for row in deltas.get("rows", [])} if deltas.get("status") == "ok" else {}
+    deltas = tools.evaluate_book_filing_deltas(
+        tools.FilingDeltaParams(book_id=str(book_id).strip())
+    )
+    delta_rows = (
+        {row["ticker"]: row for row in deltas.get("rows", [])}
+        if deltas.get("status") == "ok"
+        else {}
+    )
 
     summaries: list[dict[str, Any]] = []
     for company in reported["companies"]:
@@ -382,7 +471,9 @@ def build_brief(book_id: str = DEFAULT_BOOK_ID, tickers_csv: str = "") -> dict[s
                     "fy": year["fiscal_year"],
                     "period_end": year.get("period_end"),
                     "revenue_m": (filed.get("revenue") or {}).get("value"),
-                    "op_inc_m": (filed.get("operating_income") or {}).get("value"),
+                    "op_inc_m": (filed.get("operating_income") or {}).get(
+                        "value"
+                    ),
                     "net_inc_m": (filed.get("net_income") or {}).get("value"),
                     "rev_growth_pct": computed.get("revenue_growth_pct"),
                     "op_margin_pct": computed.get("operating_margin_pct"),
@@ -411,12 +502,21 @@ def build_brief(book_id: str = DEFAULT_BOOK_ID, tickers_csv: str = "") -> dict[s
     }
 
 
-def brief_tool_result(book_id: str = DEFAULT_BOOK_ID, tickers_csv: str = "") -> dict[str, Any]:
+def brief_tool_result(
+    book_id: str = DEFAULT_BOOK_ID, tickers_csv: str = ""
+) -> dict[str, Any]:
     """The brief in MCP wire shape. A failure is an error result with ``code: message`` as its text."""
     try:
         brief = build_brief(book_id, tickers_csv)
     except RippleViewError as exc:
-        return {"content": [{"type": "text", "text": f"{exc.code}: {exc}"}], "isError": True}
+        return {
+            "content": [{"type": "text", "text": f"{exc.code}: {exc}"}],
+            "isError": True,
+        }
     listed = ", ".join(summary["ticker"] for summary in brief["summaries"])
     text = f"Reported Form 10-K figures of {listed} for up to three fiscal years, drawn in the view."
-    return {"content": [{"type": "text", "text": text}], "structuredContent": brief, "isError": False}
+    return {
+        "content": [{"type": "text", "text": text}],
+        "structuredContent": brief,
+        "isError": False,
+    }

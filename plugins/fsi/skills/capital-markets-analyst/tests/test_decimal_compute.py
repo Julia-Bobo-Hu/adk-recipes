@@ -20,12 +20,20 @@ def _fake_event(
 ) -> Any:
     if via_parts:
         parts = [
-            SimpleNamespace(function_response=SimpleNamespace(name=name, response=resp))
+            SimpleNamespace(
+                function_response=SimpleNamespace(name=name, response=resp)
+            )
             for name, resp in responses
         ]
-        return SimpleNamespace(invocation_id=invocation_id, content=SimpleNamespace(parts=parts))
-    wrapped = [SimpleNamespace(name=name, response=resp) for name, resp in responses]
-    return SimpleNamespace(invocation_id=invocation_id, get_function_responses=lambda: wrapped)
+        return SimpleNamespace(
+            invocation_id=invocation_id, content=SimpleNamespace(parts=parts)
+        )
+    wrapped = [
+        SimpleNamespace(name=name, response=resp) for name, resp in responses
+    ]
+    return SimpleNamespace(
+        invocation_id=invocation_id, get_function_responses=lambda: wrapped
+    )
 
 
 # --------------------------------------------------------------------------- core math & H08
@@ -63,21 +71,51 @@ def test_all_twelve_pure_math_functions_and_batch_chaining() -> None:
             {"name": "s_sum", "expr": "sum(xs)", "round_digits": 2},
             {"name": "s_var_sum", "expr": "sum(1, 2, 3.5)", "round_digits": 2},
             {"name": "s_mean", "expr": "mean(xs)", "round_digits": 4},
-            {"name": "s_med_even", "expr": "median([10, 20, 30, 40])", "round_digits": 2},
-            {"name": "s_med_odd", "expr": "median(30, 10, 20)", "round_digits": 2},
+            {
+                "name": "s_med_even",
+                "expr": "median([10, 20, 30, 40])",
+                "round_digits": 2,
+            },
+            {
+                "name": "s_med_odd",
+                "expr": "median(30, 10, 20)",
+                "round_digits": 2,
+            },
             {"name": "s_min", "expr": "min(xs)", "round_digits": 2},
             {"name": "s_max", "expr": "max(xs)", "round_digits": 2},
             {"name": "s_count", "expr": "count(xs)", "round_digits": 0},
             {"name": "s_count_empty", "expr": "count([])", "round_digits": 0},
             {"name": "s_abs", "expr": "abs(-42.5)", "round_digits": 2},
-            {"name": "s_round_half_up", "expr": "round(2.5, 0)", "round_digits": 0},
-            {"name": "s_round_neg_digits", "expr": "round(1250, -2)", "round_digits": 0},
-            {"name": "s_pct", "expr": "pct_change(150, 100) * 100", "round_digits": 2, "unit": "%"},
-            {"name": "s_cagr", "expr": "cagr(121, 100, 2) * 100", "round_digits": 2, "unit": "%"},
+            {
+                "name": "s_round_half_up",
+                "expr": "round(2.5, 0)",
+                "round_digits": 0,
+            },
+            {
+                "name": "s_round_neg_digits",
+                "expr": "round(1250, -2)",
+                "round_digits": 0,
+            },
+            {
+                "name": "s_pct",
+                "expr": "pct_change(150, 100) * 100",
+                "round_digits": 2,
+                "unit": "%",
+            },
+            {
+                "name": "s_cagr",
+                "expr": "cagr(121, 100, 2) * 100",
+                "round_digits": 2,
+                "unit": "%",
+            },
             {"name": "s_ratio", "expr": "ratio(1, 3)", "round_digits": 4},
             # Downstream expression reads exact unrounded s_ratio (1/3), not 0.3333.
             {"name": "s_chain_exact", "expr": "s_ratio * 3", "round_digits": 6},
-            {"name": "s_wavg", "expr": "weighted_avg(xs, ws)", "round_digits": 2},
+            {
+                "name": "s_wavg",
+                "expr": "weighted_avg(xs, ws)",
+                "round_digits": 2,
+            },
         ],
         values=[
             {"name": "xs", "series": ["10", "20", "30"]},
@@ -105,7 +143,9 @@ def test_all_twelve_pure_math_functions_and_batch_chaining() -> None:
     assert r["s_wavg"]["value"] == "23.33"
 
 
-def test_negative_zero_normalization_and_round_digits_none_and_negative() -> None:
+def test_negative_zero_normalization_and_round_digits_none_and_negative() -> (
+    None
+):
     res = decimal_compute.evaluate_batch(
         expressions=[
             {"name": "neg_zero_unrounded", "expr": "-0.0"},
@@ -126,7 +166,9 @@ def test_negative_zero_normalization_and_round_digits_none_and_negative() -> Non
 # --------------------------------------------------------------------------- semantic selectors & KeyedSeries
 
 
-def test_semantic_selectors_reported_col_fact_prev_and_sparse_keyed_alignment() -> None:
+def test_semantic_selectors_reported_col_fact_prev_and_sparse_keyed_alignment() -> (
+    None
+):
     nvda_resp = tools.call_tool(
         "get_reported_financials",
         {"tickers": ["NVDA"], "fiscal_years": 3, "fields": ["revenue"]},
@@ -134,9 +176,15 @@ def test_semantic_selectors_reported_col_fact_prev_and_sparse_keyed_alignment() 
     all_20 = sorted(tools.fsi_engine.load_sample_book()["companies"])
     screen_resp = tools.call_tool(
         "get_reported_financials",
-        {"tickers": all_20, "fiscal_years": 1, "fields": ["revenue", "operating_margin_pct"]},
+        {
+            "tickers": all_20,
+            "fiscal_years": 1,
+            "fields": ["revenue", "operating_margin_pct"],
+        },
     )
-    single_fact = tools.call_tool("lookup_statutory_filing_facts", {"ticker": "DAL", "sections": ["xbrl"]})
+    single_fact = tools.call_tool(
+        "lookup_statutory_filing_facts", {"ticker": "DAL", "sections": ["xbrl"]}
+    )
     batch_fact = tools.call_tool(
         "lookup_statutory_filing_facts",
         {"tickers": ["UAL", "JPM"], "sections": ["xbrl"]},
@@ -145,20 +193,46 @@ def test_semantic_selectors_reported_col_fact_prev_and_sparse_keyed_alignment() 
     batch_fact_with_none = {
         **batch_fact,
         "companies": [
-            {**batch_fact["companies"][0], "xbrl": {**batch_fact["companies"][0]["xbrl"], "nullable_metric": None}},
+            {
+                **batch_fact["companies"][0],
+                "xbrl": {
+                    **batch_fact["companies"][0]["xbrl"],
+                    "nullable_metric": None,
+                },
+            },
             *batch_fact["companies"][1:],
         ],
     }
     prior_calc = decimal_compute.evaluate_batch(
-        expressions=[{"name": "prior_sum", "expr": "100 + 25.5", "round_digits": 2}]
+        expressions=[
+            {"name": "prior_sum", "expr": "100 + 25.5", "round_digits": 2}
+        ]
     )
     events = [
         _fake_event("inv_1", [("get_reported_financials", nvda_resp)]),
-        _fake_event("inv_2", [("get_reported_financials", screen_resp), ("lookup_statutory_filing_facts", single_fact)]),
-        _fake_event("inv_2", [("lookup_statutory_filing_facts", batch_fact_with_none)], via_parts=True),
+        _fake_event(
+            "inv_2",
+            [
+                ("get_reported_financials", screen_resp),
+                ("lookup_statutory_filing_facts", single_fact),
+            ],
+        ),
+        _fake_event(
+            "inv_2",
+            [("lookup_statutory_filing_facts", batch_fact_with_none)],
+            via_parts=True,
+        ),
         _fake_event("inv_2", [("compute_decimal", prior_calc)]),
         # Error response must be ignored.
-        _fake_event("inv_2", [("get_reported_financials", {"status": "error", "error_code": "invalid_input"})]),
+        _fake_event(
+            "inv_2",
+            [
+                (
+                    "get_reported_financials",
+                    {"status": "error", "error_code": "invalid_input"},
+                )
+            ],
+        ),
     ]
 
     # Nudge / follow-up invocation (inv_3) has no data-tool calls of its own: falls back to prior session events.
@@ -170,10 +244,25 @@ def test_semantic_selectors_reported_col_fact_prev_and_sparse_keyed_alignment() 
     res = decimal_compute.evaluate_batch(
         expressions=[
             # All four fy formats on reported()
-            {"name": "h08_int", "expr": "pct_change(reported('NVDA', 'revenue', 2026), reported('NVDA', 'revenue', 'FY2024')) * 100", "round_digits": 2, "unit": "%"},
-            {"name": "h08_str_latest", "expr": "pct_change(reported('NVDA', 'revenue', 'latest'), reported('NVDA', 'revenue', '2024')) * 100", "round_digits": 2, "unit": "%"},
+            {
+                "name": "h08_int",
+                "expr": "pct_change(reported('NVDA', 'revenue', 2026), reported('NVDA', 'revenue', 'FY2024')) * 100",
+                "round_digits": 2,
+                "unit": "%",
+            },
+            {
+                "name": "h08_str_latest",
+                "expr": "pct_change(reported('NVDA', 'revenue', 'latest'), reported('NVDA', 'revenue', '2024')) * 100",
+                "round_digits": 2,
+                "unit": "%",
+            },
             # 20-company sparse median skipping JPM (which lacks operating_income / operating_margin_pct)
-            {"name": "med_op_margin", "expr": "median(col('operating_margin_pct', skip_missing=True))", "round_digits": 2, "unit": "%"},
+            {
+                "name": "med_op_margin",
+                "expr": "median(col('operating_margin_pct', skip_missing=True))",
+                "round_digits": 2,
+                "unit": "%",
+            },
             # KeyedSeries ticker-aligned weighted average across sparse operating_margin_pct + full revenue
             {
                 "name": "wavg_op_margin",
@@ -182,9 +271,17 @@ def test_semantic_selectors_reported_col_fact_prev_and_sparse_keyed_alignment() 
                 "unit": "%",
             },
             # fact() single + batch
-            {"name": "dal_rev", "expr": "fact('DAL', 'revenue_m') + fact('UAL', 'revenue_m')", "round_digits": 0},
+            {
+                "name": "dal_rev",
+                "expr": "fact('DAL', 'revenue_m') + fact('UAL', 'revenue_m')",
+                "round_digits": 0,
+            },
             # prev() from prior compute_decimal call
-            {"name": "from_prev", "expr": "prev('prior_sum') * 2", "round_digits": 2},
+            {
+                "name": "from_prev",
+                "expr": "prev('prior_sum') * 2",
+                "round_digits": 2,
+            },
         ],
         turn_index=index,
     )
@@ -224,12 +321,20 @@ def test_semantic_selectors_reported_col_fact_prev_and_sparse_keyed_alignment() 
     assert missing_fact["error_code"] == "missing_reference"
 
 
-def test_weighted_avg_mismatched_keyed_series_fails_when_skip_missing_false() -> None:
+def test_weighted_avg_mismatched_keyed_series_fails_when_skip_missing_false() -> (
+    None
+):
     resp = tools.call_tool(
         "get_reported_financials",
-        {"tickers": ["AAPL", "MSFT", "DAL"], "fiscal_years": 1, "fields": ["revenue", "operating_margin_pct"]},
+        {
+            "tickers": ["AAPL", "MSFT", "DAL"],
+            "fiscal_years": 1,
+            "fields": ["revenue", "operating_margin_pct"],
+        },
     )
-    index = decimal_compute.extract_turn_index([_fake_event("inv_1", [("get_reported_financials", resp)])], "inv_1")
+    index = decimal_compute.extract_turn_index(
+        [_fake_event("inv_1", [("get_reported_financials", resp)])], "inv_1"
+    )
     res = decimal_compute.evaluate_batch(
         expressions=[
             {
@@ -248,13 +353,31 @@ def test_current_invocation_overrides_prior_invocation_in_turn_index() -> None:
     old_resp = {
         "status": "ok",
         "companies": [
-            {"ticker": "NVDA", "fiscal_years": [{"fiscal_year": 2026, "reported": {"revenue": {"value": "100"}}, "computed": {}}]}
+            {
+                "ticker": "NVDA",
+                "fiscal_years": [
+                    {
+                        "fiscal_year": 2026,
+                        "reported": {"revenue": {"value": "100"}},
+                        "computed": {},
+                    }
+                ],
+            }
         ],
     }
     new_resp = {
         "status": "ok",
         "companies": [
-            {"ticker": "NVDA", "fiscal_years": [{"fiscal_year": 2026, "reported": {"revenue": {"value": "200"}}, "computed": {}}]}
+            {
+                "ticker": "NVDA",
+                "fiscal_years": [
+                    {
+                        "fiscal_year": 2026,
+                        "reported": {"revenue": {"value": "200"}},
+                        "computed": {},
+                    }
+                ],
+            }
         ],
     }
     events = [
@@ -263,7 +386,9 @@ def test_current_invocation_overrides_prior_invocation_in_turn_index() -> None:
     ]
     index = decimal_compute.extract_turn_index(events, "inv_2")
     res = decimal_compute.evaluate_batch(
-        expressions=[{"name": "rev", "expr": "reported('NVDA', 'revenue', 2026)"}],
+        expressions=[
+            {"name": "rev", "expr": "reported('NVDA', 'revenue', 2026)"}
+        ],
         turn_index=index,
     )
     assert res["status"] == "ok"
@@ -274,12 +399,31 @@ def test_resolved_inputs_truncation_cap() -> None:
     companies = [
         {
             "ticker": f"T{i:03d}",
-            "fiscal_years": [{"fiscal_year": 2026, "reported": {"revenue": {"value": str(i + 1)}, "net_income": {"value": str(i + 2)}}, "computed": {}}],
+            "fiscal_years": [
+                {
+                    "fiscal_year": 2026,
+                    "reported": {
+                        "revenue": {"value": str(i + 1)},
+                        "net_income": {"value": str(i + 2)},
+                    },
+                    "computed": {},
+                }
+            ],
         }
         for i in range(150)
     ]
     index = decimal_compute.extract_turn_index(
-        [_fake_event("inv_1", [("get_reported_financials", {"status": "ok", "companies": companies})])],
+        [
+            _fake_event(
+                "inv_1",
+                [
+                    (
+                        "get_reported_financials",
+                        {"status": "ok", "companies": companies},
+                    )
+                ],
+            )
+        ],
         "inv_1",
     )
     res = decimal_compute.evaluate_batch(
@@ -302,40 +446,120 @@ def test_resolved_inputs_truncation_cap() -> None:
     [
         # Empty / oversized expressions
         ([], [], "invalid_input"),
-        ([{"name": f"e{i}", "expr": "1"} for i in range(33)], [], "invalid_input"),
+        (
+            [{"name": f"e{i}", "expr": "1"} for i in range(33)],
+            [],
+            "invalid_input",
+        ),
         # Oversized values
-        ([{"name": "a", "expr": "1"}], [{"name": f"v{i}", "value": "1"} for i in range(257)], "invalid_input"),
+        (
+            [{"name": "a", "expr": "1"}],
+            [{"name": f"v{i}", "value": "1"} for i in range(257)],
+            "invalid_input",
+        ),
         # ComputeValue XOR checks
-        ([{"name": "a", "expr": "1"}], [{"name": "x", "value": "", "series": []}], "invalid_input"),
-        ([{"name": "a", "expr": "1"}], [{"name": "x", "value": "1", "series": ["1"]}], "invalid_input"),
+        (
+            [{"name": "a", "expr": "1"}],
+            [{"name": "x", "value": "", "series": []}],
+            "invalid_input",
+        ),
+        (
+            [{"name": "a", "expr": "1"}],
+            [{"name": "x", "value": "1", "series": ["1"]}],
+            "invalid_input",
+        ),
         # Duplicate / colliding / invalid value names
-        ([{"name": "a", "expr": "1"}], [{"name": "x", "value": "1"}, {"name": "x", "value": "2"}], "invalid_input"),
-        ([{"name": "a", "expr": "1"}], [{"name": "sum", "value": "1"}], "invalid_input"),
-        ([{"name": "a", "expr": "1"}], [{"name": "1bad", "value": "1"}], "invalid_input"),
+        (
+            [{"name": "a", "expr": "1"}],
+            [{"name": "x", "value": "1"}, {"name": "x", "value": "2"}],
+            "invalid_input",
+        ),
+        (
+            [{"name": "a", "expr": "1"}],
+            [{"name": "sum", "value": "1"}],
+            "invalid_input",
+        ),
+        (
+            [{"name": "a", "expr": "1"}],
+            [{"name": "1bad", "value": "1"}],
+            "invalid_input",
+        ),
         # Non-finite / oversized input strings / oversized series
-        ([{"name": "a", "expr": "1"}], [{"name": "x", "value": "NaN"}], "invalid_input"),
-        ([{"name": "a", "expr": "1"}], [{"name": "x", "value": "Infinity"}], "invalid_input"),
-        ([{"name": "a", "expr": "1"}], [{"name": "x", "value": "9" * 65}], "invalid_input"),
-        ([{"name": "a", "expr": "1"}], [{"name": "x", "series": ["1"] * 257}], "invalid_input"),
+        (
+            [{"name": "a", "expr": "1"}],
+            [{"name": "x", "value": "NaN"}],
+            "invalid_input",
+        ),
+        (
+            [{"name": "a", "expr": "1"}],
+            [{"name": "x", "value": "Infinity"}],
+            "invalid_input",
+        ),
+        (
+            [{"name": "a", "expr": "1"}],
+            [{"name": "x", "value": "9" * 65}],
+            "invalid_input",
+        ),
+        (
+            [{"name": "a", "expr": "1"}],
+            [{"name": "x", "series": ["1"] * 257}],
+            "invalid_input",
+        ),
         # Expression name / length / round_digits validation
         ([{"name": "sum", "expr": "1"}], [], "invalid_expression"),
-        ([{"name": "x", "expr": "1"}], [{"name": "x", "value": "1"}], "invalid_expression"),
-        ([{"name": "a", "expr": "1"}, {"name": "a", "expr": "2"}], [], "invalid_expression"),
+        (
+            [{"name": "x", "expr": "1"}],
+            [{"name": "x", "value": "1"}],
+            "invalid_expression",
+        ),
+        (
+            [{"name": "a", "expr": "1"}, {"name": "a", "expr": "2"}],
+            [],
+            "invalid_expression",
+        ),
         ([{"name": "a", "expr": "1+" * 260 + "1"}], [], "invalid_expression"),
-        ([{"name": "a", "expr": "1", "round_digits": 13}], [], "invalid_expression"),
-        ([{"name": "a", "expr": "1", "round_digits": -7}], [], "invalid_expression"),
-        ([{"name": "a", "expr": "1", "round_digits": True}], [], "invalid_expression"),
+        (
+            [{"name": "a", "expr": "1", "round_digits": 13}],
+            [],
+            "invalid_expression",
+        ),
+        (
+            [{"name": "a", "expr": "1", "round_digits": -7}],
+            [],
+            "invalid_expression",
+        ),
+        (
+            [{"name": "a", "expr": "1", "round_digits": True}],
+            [],
+            "invalid_expression",
+        ),
         # AST node / depth / collection / forbidden syntax bounds
-        ([{"name": "a", "expr": "+".join(["1"] * 70)}], [], "invalid_expression"),
-        ([{"name": "a", "expr": "1 + (" * 16 + "1" + ")" * 16}], [], "invalid_expression"),
-        ([{"name": "a", "expr": "abs(" * 18 + "1" + ")" * 18}], [], "invalid_expression"),
+        (
+            [{"name": "a", "expr": "+".join(["1"] * 70)}],
+            [],
+            "invalid_expression",
+        ),
+        (
+            [{"name": "a", "expr": "1 + (" * 16 + "1" + ")" * 16}],
+            [],
+            "invalid_expression",
+        ),
+        (
+            [{"name": "a", "expr": "abs(" * 18 + "1" + ")" * 18}],
+            [],
+            "invalid_expression",
+        ),
         ([{"name": "a", "expr": "__import__('os')"}], [], "invalid_expression"),
         ([{"name": "a", "expr": "exec('1')"}], [], "invalid_expression"),
         ([{"name": "a", "expr": "(1).real"}], [], "invalid_expression"),
         ([{"name": "a", "expr": "[1, 2][0]"}], [], "invalid_expression"),
         ([{"name": "a", "expr": "10 // 3"}], [], "invalid_expression"),
         ([{"name": "a", "expr": "10 % 3"}], [], "invalid_expression"),
-        ([{"name": "a", "expr": "[x for x in [1, 2]]"}], [], "invalid_expression"),
+        (
+            [{"name": "a", "expr": "[x for x in [1, 2]]"}],
+            [],
+            "invalid_expression",
+        ),
         ([{"name": "a", "expr": "sum(1, start=0)"}], [], "invalid_expression"),
         # bool / None / str rejected in arithmetic and math functions
         ([{"name": "a", "expr": "True + 1"}], [], "invalid_expression"),
@@ -350,28 +574,78 @@ def test_resolved_inputs_truncation_cap() -> None:
         # Exponent and chained formatting DoS guards
         ([{"name": "a", "expr": "2 ** 101"}], [], "invalid_expression"),
         ([{"name": "a", "expr": "2 ** -101"}], [], "invalid_expression"),
-        ([{"name": "a", "expr": "10 ** 100"}, {"name": "b", "expr": "a * a"}], [], "invalid_expression"),
-        ([{"name": "a", "expr": "10 ** -100"}, {"name": "b", "expr": "a * a"}], [], "invalid_expression"),
+        (
+            [
+                {"name": "a", "expr": "10 ** 100"},
+                {"name": "b", "expr": "a * a"},
+            ],
+            [],
+            "invalid_expression",
+        ),
+        (
+            [
+                {"name": "a", "expr": "10 ** -100"},
+                {"name": "b", "expr": "a * a"},
+            ],
+            [],
+            "invalid_expression",
+        ),
         ([{"name": "a", "expr": "1e1000"}], [], "invalid_expression"),
         # cagr domain errors
         ([{"name": "a", "expr": "cagr(100, 0, 2)"}], [], "invalid_expression"),
-        ([{"name": "a", "expr": "cagr(-10, 100, 2)"}], [], "invalid_expression"),
-        ([{"name": "a", "expr": "cagr(120, 100, 0)"}], [], "invalid_expression"),
-        ([{"name": "a", "expr": "cagr(120, 100, 101)"}], [], "invalid_expression"),
+        (
+            [{"name": "a", "expr": "cagr(-10, 100, 2)"}],
+            [],
+            "invalid_expression",
+        ),
+        (
+            [{"name": "a", "expr": "cagr(120, 100, 0)"}],
+            [],
+            "invalid_expression",
+        ),
+        (
+            [{"name": "a", "expr": "cagr(120, 100, 101)"}],
+            [],
+            "invalid_expression",
+        ),
         # Division by zero
         ([{"name": "a", "expr": "10 / 0"}], [], "division_by_zero"),
         ([{"name": "a", "expr": "pct_change(10, 0)"}], [], "division_by_zero"),
         ([{"name": "a", "expr": "ratio(10, 0)"}], [], "division_by_zero"),
-        ([{"name": "a", "expr": "weighted_avg([1, 2], [1, -1])"}], [], "division_by_zero"),
+        (
+            [{"name": "a", "expr": "weighted_avg([1, 2], [1, -1])"}],
+            [],
+            "division_by_zero",
+        ),
         # Missing references when turn_index is None
-        ([{"name": "a", "expr": "reported('NVDA', 'revenue', 2026)"}], [], "missing_reference"),
+        (
+            [{"name": "a", "expr": "reported('NVDA', 'revenue', 2026)"}],
+            [],
+            "missing_reference",
+        ),
         ([{"name": "a", "expr": "col('revenue')"}], [], "missing_reference"),
-        ([{"name": "a", "expr": "fact('DAL', 'revenue_m')"}], [], "missing_reference"),
+        (
+            [{"name": "a", "expr": "fact('DAL', 'revenue_m')"}],
+            [],
+            "missing_reference",
+        ),
         ([{"name": "a", "expr": "prev('foo')"}], [], "missing_reference"),
         # Bad fy in selector -> invalid_expression
-        ([{"name": "a", "expr": "reported('NVDA', 'revenue', True)"}], [], "invalid_expression"),
-        ([{"name": "a", "expr": "reported('NVDA', 'revenue', 'bad_fy')"}], [], "invalid_expression"),
-        ([{"name": "a", "expr": "reported('NVDA', 'revenue', 1800)"}], [], "invalid_expression"),
+        (
+            [{"name": "a", "expr": "reported('NVDA', 'revenue', True)"}],
+            [],
+            "invalid_expression",
+        ),
+        (
+            [{"name": "a", "expr": "reported('NVDA', 'revenue', 'bad_fy')"}],
+            [],
+            "invalid_expression",
+        ),
+        (
+            [{"name": "a", "expr": "reported('NVDA', 'revenue', 1800)"}],
+            [],
+            "invalid_expression",
+        ),
         # Non-scalar expression result
         ([{"name": "a", "expr": "[1, 2]"}], [], "invalid_expression"),
     ],
@@ -382,5 +656,7 @@ def test_validation_and_dos_bounds(
     expected_code: str,
 ) -> None:
     res = decimal_compute.evaluate_batch(expressions=expressions, values=values)
-    assert res["status"] == "error", f"Expected error {expected_code}, got {res}"
+    assert res["status"] == "error", (
+        f"Expected error {expected_code}, got {res}"
+    )
     assert res["error_code"] == expected_code

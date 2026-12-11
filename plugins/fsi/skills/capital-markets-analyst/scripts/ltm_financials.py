@@ -27,21 +27,26 @@ Pre-fetch and store LTM records so the agent can read them with live lookups off
 from __future__ import annotations
 
 import argparse
-from datetime import date, datetime
-from decimal import Decimal
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import sys
+from datetime import date, datetime
+from decimal import Decimal
+from pathlib import Path
 from typing import Any
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
-from scripts import edgar_source, fsi_engine, reported_financials, sec_lookup  # noqa: E402
+from scripts import (  # noqa: E402
+    edgar_source,
+    fsi_engine,
+    reported_financials,
+    sec_lookup,
+)
 
 LTM_STORE_DIR_ENV = "FSI_LTM_STORE_DIR"
 
@@ -80,14 +85,35 @@ NON_ADDITIVE_REASONS: dict[str, str] = {
 }
 
 LTM_METRICS: tuple[reported_financials.Metric, ...] = (
-    reported_financials.Metric("gross_margin_pct", "LTM gross margin", reported_financials.PERCENT, "gross_profit / revenue x 100"),
     reported_financials.Metric(
-        "operating_margin_pct", "LTM operating margin", reported_financials.PERCENT, "operating_income / revenue x 100"
+        "gross_margin_pct",
+        "LTM gross margin",
+        reported_financials.PERCENT,
+        "gross_profit / revenue x 100",
     ),
-    reported_financials.Metric("pretax_margin_pct", "LTM pre-tax margin", reported_financials.PERCENT, "pretax_income / revenue x 100"),
-    reported_financials.Metric("net_margin_pct", "LTM net margin", reported_financials.PERCENT, "net_income / revenue x 100"),
     reported_financials.Metric(
-        "rd_pct_of_revenue", "LTM R&D as a share of revenue", reported_financials.PERCENT, "research_and_development / revenue x 100"
+        "operating_margin_pct",
+        "LTM operating margin",
+        reported_financials.PERCENT,
+        "operating_income / revenue x 100",
+    ),
+    reported_financials.Metric(
+        "pretax_margin_pct",
+        "LTM pre-tax margin",
+        reported_financials.PERCENT,
+        "pretax_income / revenue x 100",
+    ),
+    reported_financials.Metric(
+        "net_margin_pct",
+        "LTM net margin",
+        reported_financials.PERCENT,
+        "net_income / revenue x 100",
+    ),
+    reported_financials.Metric(
+        "rd_pct_of_revenue",
+        "LTM R&D as a share of revenue",
+        reported_financials.PERCENT,
+        "research_and_development / revenue x 100",
     ),
     reported_financials.Metric(
         "effective_tax_rate_pct",
@@ -96,7 +122,10 @@ LTM_METRICS: tuple[reported_financials.Metric, ...] = (
         "income_tax / pretax_income x 100",
     ),
     reported_financials.Metric(
-        "free_cash_flow", "LTM free cash flow", reported_financials.USD_MILLIONS, "operating_cash_flow - capital_expenditure"
+        "free_cash_flow",
+        "LTM free cash flow",
+        reported_financials.USD_MILLIONS,
+        "operating_cash_flow - capital_expenditure",
     ),
     reported_financials.Metric(
         "free_cash_flow_margin_pct",
@@ -110,7 +139,9 @@ LTM_METRICS: tuple[reported_financials.Metric, ...] = (
 def store_dir() -> Path:
     """Directory that keeps reduced LTM records."""
     configured = os.environ.get(LTM_STORE_DIR_ENV, "").strip()
-    return Path(configured) if configured else SKILL_ROOT / "_output" / "ltm_store"
+    return (
+        Path(configured) if configured else SKILL_ROOT / "_output" / "ltm_store"
+    )
 
 
 def _days(start: str, end: str) -> int:
@@ -133,41 +164,80 @@ def _scaled_millions(raw: Any) -> Decimal:
     return Decimal(str(raw)) / MILLION
 
 
-def _find_latest_ytd_stub(company_facts: dict[str, Any], fy_start: str, fy_end: str) -> dict[str, str] | None:
+def _find_latest_ytd_stub(
+    company_facts: dict[str, Any], fy_start: str, fy_end: str
+) -> dict[str, str] | None:
     """Locate the newest Form 10-Q YTD stub after ``fy_end`` and its matching prior-year YTD stub in the same filing."""
     us_gaap = company_facts.get("facts", {}).get("us-gaap", {})
     candidates: dict[tuple[str, str, str], dict[str, Any]] = {}
-    for key in ("revenue", "net_income", "operating_cash_flow", "operating_income"):
+    for key in (
+        "revenue",
+        "net_income",
+        "operating_cash_flow",
+        "operating_income",
+    ):
         item = reported_financials.ITEMS_BY_KEY[key]
         for tag in item.tags:
-            for row in us_gaap.get(tag, {}).get("units", {}).get(item.xbrl_unit, []):
-                if not _is_10q(row) or not row.get("accn") or not row.get("start") or not row.get("end"):
+            for row in (
+                us_gaap.get(tag, {}).get("units", {}).get(item.xbrl_unit, [])
+            ):
+                if (
+                    not _is_10q(row)
+                    or not row.get("accn")
+                    or not row.get("start")
+                    or not row.get("end")
+                ):
                     continue
                 start, end = str(row["start"]), str(row["end"])
                 if end <= fy_end:
                     continue
                 gap_after_fy = _days(fy_end, start)
                 span = _days(start, end)
-                if 0 <= gap_after_fy <= CALENDAR_ALIGNMENT_DAYS and YTD_MIN_DAYS <= span <= YTD_MAX_DAYS:
+                if (
+                    0 <= gap_after_fy <= CALENDAR_ALIGNMENT_DAYS
+                    and YTD_MIN_DAYS <= span <= YTD_MAX_DAYS
+                ):
                     bucket = (end, str(row.get("filed", "")), str(row["accn"]))
                     if bucket not in candidates:
-                        candidates[bucket] = {"start": start, "end": end, "accn": str(row["accn"]), "filed": str(row.get("filed", "")), "form": str(row.get("form", "10-Q"))}
+                        candidates[bucket] = {
+                            "start": start,
+                            "end": end,
+                            "accn": str(row["accn"]),
+                            "filed": str(row.get("filed", "")),
+                            "form": str(row.get("form", "10-Q")),
+                        }
 
-    for _, current in sorted(candidates.items(), key=lambda pair: pair[0], reverse=True):
+    for _, current in sorted(
+        candidates.items(), key=lambda pair: pair[0], reverse=True
+    ):
         cur_span = _days(current["start"], current["end"])
         # Find the matching comparative prior-YTD period in the SAME Form 10-Q accession.
-        for key in ("revenue", "net_income", "operating_cash_flow", "operating_income"):
+        for key in (
+            "revenue",
+            "net_income",
+            "operating_cash_flow",
+            "operating_income",
+        ):
             item = reported_financials.ITEMS_BY_KEY[key]
             for tag in item.tags:
-                for row in us_gaap.get(tag, {}).get("units", {}).get(item.xbrl_unit, []):
-                    if str(row.get("accn", "")) != current["accn"] or not row.get("start") or not row.get("end"):
+                for row in (
+                    us_gaap.get(tag, {})
+                    .get("units", {})
+                    .get(item.xbrl_unit, [])
+                ):
+                    if (
+                        str(row.get("accn", "")) != current["accn"]
+                        or not row.get("start")
+                        or not row.get("end")
+                    ):
                         continue
                     p_start, p_end = str(row["start"]), str(row["end"])
                     if p_end >= fy_end:
                         continue
                     if (
                         abs(_days(fy_start, p_start)) <= CALENDAR_ALIGNMENT_DAYS
-                        and abs(_days(p_start, p_end) - cur_span) <= CALENDAR_ALIGNMENT_DAYS
+                        and abs(_days(p_start, p_end) - cur_span)
+                        <= CALENDAR_ALIGNMENT_DAYS
                     ):
                         return {
                             "accession_number": current["accn"],
@@ -193,16 +263,33 @@ def _unambiguous_val(rows: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 
 def _annual_fact_for_tag(
-    company_facts: dict[str, Any], tag: str, unit: str, fy_end: str, *, instant: bool
+    company_facts: dict[str, Any],
+    tag: str,
+    unit: str,
+    fy_end: str,
+    *,
+    instant: bool,
 ) -> dict[str, Any] | None:
-    rows = company_facts.get("facts", {}).get("us-gaap", {}).get(tag, {}).get("units", {}).get(unit, [])
+    rows = (
+        company_facts.get("facts", {})
+        .get("us-gaap", {})
+        .get(tag, {})
+        .get("units", {})
+        .get(unit, [])
+    )
     matching = [
         row
         for row in rows
         if _is_10k(row)
         and row.get("accn")
         and row.get("end") == fy_end
-        and (("start" not in row) if instant else ("start" in row and 350 <= _days(row["start"], row["end"]) <= 380))
+        and (
+            ("start" not in row)
+            if instant
+            else (
+                "start" in row and 350 <= _days(row["start"], row["end"]) <= 380
+            )
+        )
     ]
     return _unambiguous_val(matching)
 
@@ -216,9 +303,21 @@ def _stub_fact_for_tag(
     start: str | None,
     end: str,
 ) -> dict[str, Any] | None:
-    rows = company_facts.get("facts", {}).get("us-gaap", {}).get(tag, {}).get("units", {}).get(unit, [])
+    rows = (
+        company_facts.get("facts", {})
+        .get("us-gaap", {})
+        .get(tag, {})
+        .get("units", {})
+        .get(unit, [])
+    )
     if start is None:
-        matching = [row for row in rows if row.get("accn") == accession and "start" not in row and row.get("end") == end]
+        matching = [
+            row
+            for row in rows
+            if row.get("accn") == accession
+            and "start" not in row
+            and row.get("end") == end
+        ]
     else:
         target_span = _days(start, end)
         matching = [
@@ -227,13 +326,16 @@ def _stub_fact_for_tag(
             if row.get("accn") == accession
             and row.get("start")
             and row.get("end") == end
-            and abs(_days(str(row["start"]), str(row["end"])) - target_span) <= CALENDAR_ALIGNMENT_DAYS
+            and abs(_days(str(row["start"]), str(row["end"])) - target_span)
+            <= CALENDAR_ALIGNMENT_DAYS
             and abs(_days(start, str(row["start"]))) <= CALENDAR_ALIGNMENT_DAYS
         ]
     return _unambiguous_val(matching)
 
 
-def _compute_ltm_metrics(flow_items: dict[str, dict[str, Any]]) -> tuple[dict[str, str], dict[str, str]]:
+def _compute_ltm_metrics(
+    flow_items: dict[str, dict[str, Any]],
+) -> tuple[dict[str, str], dict[str, str]]:
     computed: dict[str, str] = {}
     not_computed: dict[str, str] = {}
 
@@ -246,7 +348,11 @@ def _compute_ltm_metrics(flow_items: dict[str, dict[str, Any]]) -> tuple[dict[st
     def margin(metric_key: str, num_key: str) -> None:
         num = val(num_key)
         if num is None or revenue is None:
-            missing = [k for k, v in ((num_key, num), ("revenue", revenue)) if v is None]
+            missing = [
+                k
+                for k, v in ((num_key, num), ("revenue", revenue))
+                if v is None
+            ]
             not_computed[metric_key] = f"missing LTM {' and '.join(missing)}"
         elif revenue <= 0:
             not_computed[metric_key] = "LTM revenue is zero or negative"
@@ -262,28 +368,51 @@ def _compute_ltm_metrics(flow_items: dict[str, dict[str, Any]]) -> tuple[dict[st
     income_tax = val("income_tax")
     pretax = val("pretax_income")
     if income_tax is None or pretax is None:
-        missing = [k for k, v in (("income_tax", income_tax), ("pretax_income", pretax)) if v is None]
-        not_computed["effective_tax_rate_pct"] = f"missing LTM {' and '.join(missing)}"
+        missing = [
+            k
+            for k, v in (("income_tax", income_tax), ("pretax_income", pretax))
+            if v is None
+        ]
+        not_computed["effective_tax_rate_pct"] = (
+            f"missing LTM {' and '.join(missing)}"
+        )
     elif pretax <= 0:
-        not_computed["effective_tax_rate_pct"] = "LTM pretax_income is zero or negative, so an effective tax rate is not meaningful"
+        not_computed["effective_tax_rate_pct"] = (
+            "LTM pretax_income is zero or negative, so an effective tax rate is not meaningful"
+        )
     else:
-        computed["effective_tax_rate_pct"] = fsi_engine.q2(income_tax / pretax * HUNDRED)
+        computed["effective_tax_rate_pct"] = fsi_engine.q2(
+            income_tax / pretax * HUNDRED
+        )
 
     ocf = val("operating_cash_flow")
     capex = val("capital_expenditure")
     if ocf is None or capex is None:
-        missing = [k for k, v in (("operating_cash_flow", ocf), ("capital_expenditure", capex)) if v is None]
+        missing = [
+            k
+            for k, v in (
+                ("operating_cash_flow", ocf),
+                ("capital_expenditure", capex),
+            )
+            if v is None
+        ]
         not_computed["free_cash_flow"] = f"missing LTM {' and '.join(missing)}"
-        not_computed["free_cash_flow_margin_pct"] = f"missing LTM {' and '.join(missing)}"
+        not_computed["free_cash_flow_margin_pct"] = (
+            f"missing LTM {' and '.join(missing)}"
+        )
     else:
         fcf = ocf - capex
         computed["free_cash_flow"] = edgar_source.decimal_text(fcf)
         if revenue is None:
             not_computed["free_cash_flow_margin_pct"] = "missing LTM revenue"
         elif revenue <= 0:
-            not_computed["free_cash_flow_margin_pct"] = "LTM revenue is zero or negative"
+            not_computed["free_cash_flow_margin_pct"] = (
+                "LTM revenue is zero or negative"
+            )
         else:
-            computed["free_cash_flow_margin_pct"] = fsi_engine.q2(fcf / revenue * HUNDRED)
+            computed["free_cash_flow_margin_pct"] = fsi_engine.q2(
+                fcf / revenue * HUNDRED
+            )
 
     return computed, not_computed
 
@@ -300,13 +429,17 @@ def record_sha256(record: dict[str, Any]) -> str:
         "not_stitched": record["not_stitched"],
         "not_tagged": record["not_tagged"],
     }
-    canonical = json.dumps(core, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    canonical = json.dumps(
+        core, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
 
 def checked_ltm_record(record: dict[str, Any], where: str) -> dict[str, Any]:
     if record.get("facts_sha256") != record_sha256(record):
-        raise reported_financials.RecordIntegrityError(f"{where}: the LTM record does not match its facts_sha256.")
+        raise reported_financials.RecordIntegrityError(
+            f"{where}: the LTM record does not match its facts_sha256."
+        )
     return record
 
 
@@ -321,7 +454,9 @@ def build_ltm_record(
     """Build a verified LTM record for one company from its SEC EDGAR ``companyfacts`` JSON."""
     years = reported_financials.fiscal_years(company_facts)
     if not years:
-        raise reported_financials.NoAnnualFacts(f"{ticker}: no Form 10-K annual periods in company facts.")
+        raise reported_financials.NoAnnualFacts(
+            f"{ticker}: no Form 10-K annual periods in company facts."
+        )
     latest_fy = years[0]
     fy_start = str(latest_fy["period_start"])
     fy_end = str(latest_fy["period_end"])
@@ -332,7 +467,10 @@ def build_ltm_record(
     def cite_filing(row: dict[str, Any]) -> str:
         accn = str(row["accn"])
         if accn not in filings:
-            entry: dict[str, str] = {"form": str(row.get("form", "")), "filed": str(row.get("filed", ""))}
+            entry: dict[str, str] = {
+                "form": str(row.get("form", "")),
+                "filed": str(row.get("filed", "")),
+            }
             if str(cik).isdigit() and _ACCESSION_RE.match(accn):
                 entry["url"] = edgar_source.filing_index_url(cik, accn)
             filings[accn] = entry
@@ -368,7 +506,13 @@ def build_ltm_record(
             picked_row: dict[str, Any] | None = None
             picked_tag = ""
             for tag in item.tags:
-                candidate = _annual_fact_for_tag(company_facts, tag, item.xbrl_unit, fy_end, instant=is_instant)
+                candidate = _annual_fact_for_tag(
+                    company_facts,
+                    tag,
+                    item.xbrl_unit,
+                    fy_end,
+                    instant=is_instant,
+                )
                 if candidate is not None:
                     picked_row = candidate
                     picked_tag = tag
@@ -377,7 +521,9 @@ def build_ltm_record(
                 not_tagged.append(item.key)
                 continue
             accn = cite_filing(picked_row)
-            scaled_text = edgar_source.decimal_text(_scaled_millions(picked_row["val"]))
+            scaled_text = edgar_source.decimal_text(
+                _scaled_millions(picked_row["val"])
+            )
             if is_instant:
                 balance_sheet[item.key] = {
                     "value": scaled_text,
@@ -408,7 +554,9 @@ def build_ltm_record(
             ),
         }
         # The stitched 12-month window runs from the day after prior_end through current_end.
-        ltm_start = date.fromordinal(date.fromisoformat(stub["prior_end"]).toordinal() + 1).isoformat()
+        ltm_start = date.fromordinal(
+            date.fromisoformat(stub["prior_end"]).toordinal() + 1
+        ).isoformat()
         period = {
             "period_start": ltm_start,
             "period_end": stub["current_end"],
@@ -444,7 +592,9 @@ def build_ltm_record(
                 else:
                     cite_filing(picked_q)
                     balance_sheet[item.key] = {
-                        "value": edgar_source.decimal_text(_scaled_millions(picked_q["val"])),
+                        "value": edgar_source.decimal_text(
+                            _scaled_millions(picked_q["val"])
+                        ),
                         "as_of": stub["current_end"],
                         "tag": f"us-gaap:{picked_tag}",
                         "accession_number": q_accn,
@@ -455,7 +605,9 @@ def build_ltm_record(
             stitched_entry: dict[str, Any] | None = None
             any_tag_seen = False
             for tag in item.tags:
-                ann = _annual_fact_for_tag(company_facts, tag, item.xbrl_unit, fy_end, instant=False)
+                ann = _annual_fact_for_tag(
+                    company_facts, tag, item.xbrl_unit, fy_end, instant=False
+                )
                 cur = _stub_fact_for_tag(
                     company_facts,
                     tag,
@@ -508,7 +660,9 @@ def build_ltm_record(
         "name": name,
         "cik": padded_cik,
         "source": "SEC EDGAR company facts API (Form 10-K + Form 10-Q)",
-        "source_url": reported_financials.COMPANYFACTS_URL.format(cik=padded_cik),
+        "source_url": reported_financials.COMPANYFACTS_URL.format(
+            cik=padded_cik
+        ),
         "source_posture": fsi_engine.POSTURE_AUTHORITATIVE,
         "retrieved_at_utc": retrieved_at_utc,
         "ltm_status": ltm_status,
@@ -534,13 +688,19 @@ def stored_ltm_record(ticker: str) -> dict[str, Any] | None:
         return None
     except json.JSONDecodeError as exc:
         raise sec_lookup.LookupUnavailable(
-            sec_lookup.REASON_BAD_RECORD, f"The stored LTM record for {ticker} is damaged: {exc}"
+            sec_lookup.REASON_BAD_RECORD,
+            f"The stored LTM record for {ticker} is damaged: {exc}",
         ) from exc
     try:
         return checked_ltm_record(raw, f"stored LTM record {ticker}")
-    except (reported_financials.RecordIntegrityError, KeyError, TypeError) as exc:
+    except (
+        reported_financials.RecordIntegrityError,
+        KeyError,
+        TypeError,
+    ) as exc:
         raise sec_lookup.LookupUnavailable(
-            sec_lookup.REASON_BAD_RECORD, f"The stored LTM record for {ticker} failed its hash check: {exc}"
+            sec_lookup.REASON_BAD_RECORD,
+            f"The stored LTM record for {ticker} failed its hash check: {exc}",
         ) from exc
 
 
@@ -557,7 +717,8 @@ def fetch_ltm_record(
     entry = sec_lookup.ticker_directory(fetch, moment).get(symbol)
     if entry is None:
         raise sec_lookup.LookupUnavailable(
-            sec_lookup.REASON_UNKNOWN_TICKER, f"{symbol} is not in SEC's list of company tickers."
+            sec_lookup.REASON_UNKNOWN_TICKER,
+            f"{symbol} is not in SEC's list of company tickers.",
         )
     url = reported_financials.COMPANYFACTS_URL.format(cik=entry["cik"])
     with sec_lookup.live_sec_parse_bulkhead():
@@ -565,13 +726,16 @@ def fetch_ltm_record(
             cached = stored_ltm_record(symbol)
             if (
                 cached is not None
-                and sec_lookup._age_hours(cached["retrieved_at_utc"], moment) < sec_lookup.RECORD_MAX_AGE_HOURS
+                and sec_lookup._age_hours(cached["retrieved_at_utc"], moment)
+                < sec_lookup.RECORD_MAX_AGE_HOURS
             ):
                 return cached
         raw_bytes: bytes | None = None
         facts: Any = None
         try:
-            raw_bytes = sec_lookup._get(fetch, url, f"XBRL company facts for {symbol}")
+            raw_bytes = sec_lookup._get(
+                fetch, url, f"XBRL company facts for {symbol}"
+            )
             facts = json.loads(raw_bytes, parse_float=Decimal)
             try:
                 record = build_ltm_record(
@@ -606,7 +770,9 @@ def lookup_ltm(
     allowed = sec_lookup.live_lookup_enabled() if live is None else live
     stored = stored_ltm_record(symbol)
     if stored is not None and (
-        not allowed or sec_lookup._age_hours(stored["retrieved_at_utc"], moment) < sec_lookup.RECORD_MAX_AGE_HOURS
+        not allowed
+        or sec_lookup._age_hours(stored["retrieved_at_utc"], moment)
+        < sec_lookup.RECORD_MAX_AGE_HOURS
     ):
         return stored, sec_lookup.ORIGIN_STORE
     if not allowed:
@@ -617,9 +783,14 @@ def lookup_ltm(
             "scripts/ltm_financials.py.",
         )
     try:
-        return fetch_ltm_record(symbol, fetch=fetch, now=moment, allow_coalesce=True), sec_lookup.ORIGIN_LIVE
+        return fetch_ltm_record(
+            symbol, fetch=fetch, now=moment, allow_coalesce=True
+        ), sec_lookup.ORIGIN_LIVE
     except sec_lookup.LookupUnavailable as exc:
-        if stored is not None and exc.reason in (sec_lookup.REASON_SEC_UNAVAILABLE, sec_lookup.REASON_LIVE_FETCH_BUSY):
+        if stored is not None and exc.reason in (
+            sec_lookup.REASON_SEC_UNAVAILABLE,
+            sec_lookup.REASON_LIVE_FETCH_BUSY,
+        ):
             return stored, sec_lookup.ORIGIN_STORE
         raise
 
@@ -627,11 +798,19 @@ def lookup_ltm(
 def ltm_legends() -> dict[str, dict[str, dict[str, str]]]:
     return {
         "line_items": {
-            item.key: {"label": item.label, "unit": item.unit, "period": item.period}
+            item.key: {
+                "label": item.label,
+                "unit": item.unit,
+                "period": item.period,
+            }
             for item in reported_financials.LINE_ITEMS
         },
         "computed_metrics": {
-            metric.key: {"label": metric.label, "unit": metric.unit, "formula": metric.formula}
+            metric.key: {
+                "label": metric.label,
+                "unit": metric.unit,
+                "formula": metric.formula,
+            }
             for metric in LTM_METRICS
         },
     }
@@ -660,7 +839,13 @@ def get_ltm_financials(
         try:
             record, origin = lookup_ltm(raw, fetch=fetch, live=live, now=now)
         except sec_lookup.LookupUnavailable as exc:
-            not_available.append({"ticker": str(raw).strip().upper(), "reason": exc.reason, "message": exc.message})
+            not_available.append(
+                {
+                    "ticker": str(raw).strip().upper(),
+                    "reason": exc.reason,
+                    "message": exc.message,
+                }
+            )
             continue
         companies.append({"data_origin": origin, **record})
 
@@ -679,14 +864,26 @@ def get_ltm_financials(
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Fetch and store stitched LTM financials from SEC EDGAR.")
-    parser.add_argument("tickers", nargs="*", help="Stock tickers, e.g. AAPL DAL MSFT")
-    parser.add_argument("--list", action="store_true", help="List stored LTM records")
+    parser = argparse.ArgumentParser(
+        description="Fetch and store stitched LTM financials from SEC EDGAR."
+    )
+    parser.add_argument(
+        "tickers", nargs="*", help="Stock tickers, e.g. AAPL DAL MSFT"
+    )
+    parser.add_argument(
+        "--list", action="store_true", help="List stored LTM records"
+    )
     args = parser.parse_args()
 
     if args.list or not args.tickers:
-        stored = sorted(path.stem for path in store_dir().glob("*.json") if not path.name.startswith("_"))
-        print(f"{len(stored)} stored in {store_dir()}: {', '.join(stored) or 'none'}")
+        stored = sorted(
+            path.stem
+            for path in store_dir().glob("*.json")
+            if not path.name.startswith("_")
+        )
+        print(
+            f"{len(stored)} stored in {store_dir()}: {', '.join(stored) or 'none'}"
+        )
         return 0
     failures = 0
     for raw in args.tickers:
@@ -694,7 +891,10 @@ def main() -> int:
             record = fetch_ltm_record(raw)
         except sec_lookup.LookupUnavailable as exc:
             failures += 1
-            print(f"{raw}: not stored ({exc.reason}): {exc.message}", file=sys.stderr)
+            print(
+                f"{raw}: not stored ({exc.reason}): {exc.message}",
+                file=sys.stderr,
+            )
             continue
         rev = (record["flow_items"].get("revenue") or {}).get("value", "n/a")
         print(

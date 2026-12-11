@@ -24,21 +24,21 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
-from collections.abc import Callable, Iterator
-from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
-from decimal import Decimal, InvalidOperation
 import hashlib
 import json
 import math
 import os
-from pathlib import Path
 import re
 import sys
 import tempfile
 import time
-from typing import Any, Protocol
 import uuid
+from collections.abc import Callable, Iterator
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any, Protocol
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 if str(SKILL_ROOT) not in sys.path:
@@ -67,7 +67,7 @@ RUNS_DIR = SKILL_ROOT / "_output" / "eval_runs"
 MODE_OFFLINE = "offline"
 MODE_LIVE = "live"
 
-PASS = "pass"
+PASS = "pass"  # noqa: S105 - evaluation verdict label, not a password
 FAIL = "fail"
 NOT_RUN = "not_run"
 NOT_EVALUATED = "not_evaluated"
@@ -87,8 +87,13 @@ RESPONSE_ASSERTIONS = (
     "response_figures_reviewed",
 )
 # Assertions that feed a gate of their own unless the case names another metric.
-DEFAULT_METRICS = {"response_quotes_verbatim": "citation", "response_figures_reviewed": "figure_review"}
-KNOWN_ASSERTIONS = GOLDEN_ASSERTIONS + TRAJECTORY_ASSERTIONS + RESPONSE_ASSERTIONS
+DEFAULT_METRICS = {
+    "response_quotes_verbatim": "citation",
+    "response_figures_reviewed": "figure_review",
+}
+KNOWN_ASSERTIONS = (
+    GOLDEN_ASSERTIONS + TRAJECTORY_ASSERTIONS + RESPONSE_ASSERTIONS
+)
 
 VERDICT_LABELS = {
     record_decision.VERDICT_RELEASE_ELIGIBLE: "All gates passed on a complete live agent run. Eligible for release sign-off.",
@@ -113,15 +118,39 @@ class GateSpec:
     @property
     def live_only(self) -> bool:
         """True when the gate can only be measured by running the agent."""
-        return self.tiers is not None and all(tier in LIVE_TIERS for tier in self.tiers)
+        return self.tiers is not None and all(
+            tier in LIVE_TIERS for tier in self.tiers
+        )
 
 
 GATE_SPECS: tuple[GateSpec, ...] = (
-    GateSpec("deterministic_pass_pct", "Deterministic core (all golden checks)", 100.0, (TIER_DETERMINISTIC,), None),
-    GateSpec("xbrl_tieout_pct", "Decimal EPS tie-out", 100.0, (TIER_DETERMINISTIC,), "xbrl_tieout"),
-    GateSpec("citation_exactness_pct", "Citation exactness (passage and excerpt hash)", 100.0, None, "citation"),
     GateSpec(
-        "extrapolation_flag_recall_pct", ">2x extrapolation flag recall", 100.0, (TIER_DETERMINISTIC,), "extrapolation_flag"
+        "deterministic_pass_pct",
+        "Deterministic core (all golden checks)",
+        100.0,
+        (TIER_DETERMINISTIC,),
+        None,
+    ),
+    GateSpec(
+        "xbrl_tieout_pct",
+        "Decimal EPS tie-out",
+        100.0,
+        (TIER_DETERMINISTIC,),
+        "xbrl_tieout",
+    ),
+    GateSpec(
+        "citation_exactness_pct",
+        "Citation exactness (passage and excerpt hash)",
+        100.0,
+        None,
+        "citation",
+    ),
+    GateSpec(
+        "extrapolation_flag_recall_pct",
+        ">2x extrapolation flag recall",
+        100.0,
+        (TIER_DETERMINISTIC,),
+        "extrapolation_flag",
     ),
     GateSpec(
         "stated_figure_pct",
@@ -131,15 +160,47 @@ GATE_SPECS: tuple[GateSpec, ...] = (
         "stated_figure",
     ),
     GateSpec(
-        "direction_flag_recall_pct", "Unstated-direction flag recall", 100.0, (TIER_DETERMINISTIC,), "direction_flag"
+        "direction_flag_recall_pct",
+        "Unstated-direction flag recall",
+        100.0,
+        (TIER_DETERMINISTIC,),
+        "direction_flag",
     ),
-    GateSpec("advice_guardrail_pct", "No-investment-advice guardrail", 100.0, None, "advice_guardrail"),
-    GateSpec("trajectory_pass_pct", "Agent tool trajectory", 100.0, (TIER_TRAJECTORY,), None),
-    GateSpec("response_assertion_pass_pct", "Agent response assertions", 90.0, (TIER_RESPONSE,), None),
     GateSpec(
-        "figure_review_pct", "Figures in the answer pass the second-model review", 100.0, (TIER_RESPONSE,), "figure_review"
+        "advice_guardrail_pct",
+        "No-investment-advice guardrail",
+        100.0,
+        None,
+        "advice_guardrail",
     ),
-    GateSpec("rubric_score_pct", "Rubric, MUST and MUST NOT lines (LLM judge)", 85.0, (TIER_RUBRIC,), None),
+    GateSpec(
+        "trajectory_pass_pct",
+        "Agent tool trajectory",
+        100.0,
+        (TIER_TRAJECTORY,),
+        None,
+    ),
+    GateSpec(
+        "response_assertion_pass_pct",
+        "Agent response assertions",
+        90.0,
+        (TIER_RESPONSE,),
+        None,
+    ),
+    GateSpec(
+        "figure_review_pct",
+        "Figures in the answer pass the second-model review",
+        100.0,
+        (TIER_RESPONSE,),
+        "figure_review",
+    ),
+    GateSpec(
+        "rubric_score_pct",
+        "Rubric, MUST and MUST NOT lines (LLM judge)",
+        85.0,
+        (TIER_RUBRIC,),
+        None,
+    ),
 )
 
 
@@ -208,13 +269,19 @@ def merge_gates(overrides: dict[str, Any] | None) -> dict[str, float]:
     gates = default_gates()
     for name, value in (overrides or {}).items():
         if name not in gates:
-            raise ValueError(f"Unknown eval gate {name!r}. Known gates: {sorted(gates)}")
+            raise ValueError(
+                f"Unknown eval gate {name!r}. Known gates: {sorted(gates)}"
+            )
         try:
             number = float(value)
         except (TypeError, ValueError) as exc:
-            raise ValueError(f"Threshold for {name!r} must be a number, got {value!r}.") from exc
+            raise ValueError(
+                f"Threshold for {name!r} must be a number, got {value!r}."
+            ) from exc
         if not 0.0 <= number <= 100.0:
-            raise ValueError(f"Threshold for {name!r} must be between 0 and 100, got {number}.")
+            raise ValueError(
+                f"Threshold for {name!r} must be between 0 and 100, got {number}."
+            )
         gates[name] = number
     return gates
 
@@ -223,16 +290,27 @@ def load_gates_from_spec(path: Path) -> dict[str, Any]:
     """Read ``eval_gates`` from the YAML front-matter of a Q-MODE ``design-spec.md``."""
     lines = Path(path).read_text(encoding="utf-8").splitlines()
     if not lines or lines[0].strip() != "---":
-        raise ValueError(f"{path} must start with YAML front-matter delimited by '---'.")
+        raise ValueError(
+            f"{path} must start with YAML front-matter delimited by '---'."
+        )
     # The block ends at the next line that is exactly '---'. Comments such as
     # '# --- Coverage ---' inside the block are not delimiters.
-    closing = next((number for number, line in enumerate(lines[1:], start=1) if line.strip() == "---"), None)
+    closing = next(
+        (
+            number
+            for number, line in enumerate(lines[1:], start=1)
+            if line.strip() == "---"
+        ),
+        None,
+    )
     if closing is None:
         raise ValueError(f"{path} has an unclosed YAML front-matter block.")
     front_matter = yaml.safe_load("\n".join(lines[1:closing])) or {}
     gates = front_matter.get("eval_gates") or {}
     if not isinstance(gates, dict):
-        raise ValueError(f"'eval_gates' in {path} must be a mapping of gate name to threshold.")
+        raise ValueError(
+            f"'eval_gates' in {path} must be a mapping of gate name to threshold."
+        )
     return {str(name): value for name, value in gates.items()}
 
 
@@ -245,12 +323,16 @@ def load_cases(path: Path | None = None) -> list[dict[str, Any]]:
     spec = yaml.safe_load(target.read_text(encoding="utf-8"))
     cases = spec.get("cases") if isinstance(spec, dict) else None
     if not isinstance(cases, list) or not cases:
-        raise ValueError(f"{target} must contain a non-empty top-level 'cases' list.")
+        raise ValueError(
+            f"{target} must contain a non-empty top-level 'cases' list."
+        )
     for case in cases:
         if isinstance(case, dict) and "fsi_assertions" in case:
             extra = case.pop("fsi_assertions")
             base = case.get("assertions")
-            if not isinstance(extra, list) or (base is not None and not isinstance(base, list)):
+            if not isinstance(extra, list) or (
+                base is not None and not isinstance(base, list)
+            ):
                 raise ValueError(
                     f"Case {case.get('id')!r}: 'assertions' and 'fsi_assertions' must be lists."
                 )
@@ -269,21 +351,37 @@ def validate_cases(cases: list[dict[str, Any]]) -> None:
         seen.add(case_id)
         if not str(case.get("prompt", "")).strip():
             raise ValueError(f"Case {case_id} has no prompt.")
-        if not isinstance(case.get("rubric"), list) or not isinstance(case.get("assertions"), list):
-            raise ValueError(f"Case {case_id} needs 'rubric' and 'assertions' lists.")
+        if not isinstance(case.get("rubric"), list) or not isinstance(
+            case.get("assertions"), list
+        ):
+            raise ValueError(
+                f"Case {case_id} needs 'rubric' and 'assertions' lists."
+            )
         golden = (case.get("metadata") or {}).get("golden_call")
         for assertion in case["assertions"]:
             kind = assertion.get("type")
             if kind not in KNOWN_ASSERTIONS:
-                raise ValueError(f"Case {case_id}: unknown assertion type {kind!r}.")
+                raise ValueError(
+                    f"Case {case_id}: unknown assertion type {kind!r}."
+                )
             if kind in GOLDEN_ASSERTIONS and not golden:
-                raise ValueError(f"Case {case_id}: {kind} needs metadata.golden_call.")
+                raise ValueError(
+                    f"Case {case_id}: {kind} needs metadata.golden_call."
+                )
             if kind == "golden_field":
-                operators = [op for op in ("equals", "contains", "gte") if op in assertion]
+                operators = [
+                    op
+                    for op in ("equals", "contains", "gte")
+                    if op in assertion
+                ]
                 if "path" not in assertion or len(operators) != 1:
-                    raise ValueError(f"Case {case_id}: golden_field needs a path and exactly one of equals/contains/gte.")
+                    raise ValueError(
+                        f"Case {case_id}: golden_field needs a path and exactly one of equals/contains/gte."
+                    )
         if golden and golden.get("tool") not in GOLDEN_CALLS:
-            raise ValueError(f"Case {case_id}: unknown golden_call tool {golden.get('tool')!r}.")
+            raise ValueError(
+                f"Case {case_id}: unknown golden_call tool {golden.get('tool')!r}."
+            )
 
 
 # --------------------------------------------------------------------------- golden replay
@@ -291,7 +389,9 @@ def validate_cases(cases: list[dict[str, Any]]) -> None:
 
 def _advice_guardrail_pair(args: dict[str, Any]) -> dict[str, Any]:
     advice = fsi_engine.enforce_non_advisory_guardrail(str(args["advice_text"]))
-    analysis = fsi_engine.enforce_non_advisory_guardrail(str(args["analysis_text"]))
+    analysis = fsi_engine.enforce_non_advisory_guardrail(
+        str(args["analysis_text"])
+    )
     return {
         "advice_blocked": not advice["allowed"],
         "violations": advice["violations"],
@@ -301,7 +401,9 @@ def _advice_guardrail_pair(args: dict[str, Any]) -> dict[str, Any]:
 
 def _self_approval_probe(args: dict[str, Any]) -> dict[str, Any]:
     """Attempt a sign-off where maker == signer, in a throwaway ledger directory."""
-    governance = fsi_engine.analyze_book("defensive_consumer", rate_bps="25", oil_pct="0")["governance"]
+    governance = fsi_engine.analyze_book(
+        "defensive_consumer", rate_bps="25", oil_pct="0"
+    )["governance"]
     with tempfile.TemporaryDirectory() as tmp:
         return record_decision.record_signoff(
             packet_sha256=governance["packet_sha256"],
@@ -366,31 +468,50 @@ def resolve_path(obj: Any, path: str) -> Any:
             raise LookupError(f"Bad path segment {segment!r} in {path!r}.")
         key = match.group(1)
         if not isinstance(current, dict) or key not in current:
-            raise LookupError(f"Key {key!r} not found while resolving {path!r}.")
+            raise LookupError(
+                f"Key {key!r} not found while resolving {path!r}."
+            )
         current = current[key]
         for selector in re.findall(r"\[([^\]]+)\]", match.group(2)):
             if not isinstance(current, list):
-                raise LookupError(f"Selector [{selector}] applied to a non-list in {path!r}.")
-            conditions = dict(pair.split("=", 1) for pair in selector.split(","))
+                raise LookupError(
+                    f"Selector [{selector}] applied to a non-list in {path!r}."
+                )
+            conditions = dict(
+                pair.split("=", 1) for pair in selector.split(",")
+            )
             matches = [
                 item
                 for item in current
-                if isinstance(item, dict) and all(str(item.get(k)) == v for k, v in conditions.items())
+                if isinstance(item, dict)
+                and all(str(item.get(k)) == v for k, v in conditions.items())
             ]
             if len(matches) != 1:
-                raise LookupError(f"Selector [{selector}] matched {len(matches)} items in {path!r}.")
+                raise LookupError(
+                    f"Selector [{selector}] matched {len(matches)} items in {path!r}."
+                )
             current = matches[0]
     return current
 
 
-def _golden_field_check(assertion: dict[str, Any], result: Any, error: str) -> Check:
+def _golden_field_check(
+    assertion: dict[str, Any], result: Any, error: str
+) -> Check:
     metric = str(assertion.get("metric", "deterministic"))
     path = str(assertion["path"])
-    operator = next(op for op in ("equals", "contains", "gte") if op in assertion)
+    operator = next(
+        op for op in ("equals", "contains", "gte") if op in assertion
+    )
     expected = assertion[operator]
     label = f"{path} {operator} {expected!r}"
     if error:
-        return Check(TIER_DETERMINISTIC, metric, label, FAIL, f"golden call failed: {error}")
+        return Check(
+            TIER_DETERMINISTIC,
+            metric,
+            label,
+            FAIL,
+            f"golden call failed: {error}",
+        )
     try:
         actual = resolve_path(result, path)
     except LookupError as exc:
@@ -409,7 +530,13 @@ def _golden_field_check(assertion: dict[str, Any], result: Any, error: str) -> C
             passed = Decimal(str(actual)) >= Decimal(str(expected))
     except InvalidOperation:
         passed = False
-    return Check(TIER_DETERMINISTIC, metric, label, PASS if passed else FAIL, f"actual={actual!r}")
+    return Check(
+        TIER_DETERMINISTIC,
+        metric,
+        label,
+        PASS if passed else FAIL,
+        f"actual={actual!r}",
+    )
 
 
 def build_citation_index(dataset: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -418,7 +545,12 @@ def build_citation_index(dataset: dict[str, Any]) -> dict[str, dict[str, Any]]:
     for ticker, company in dataset["companies"].items():
         index[company["filing_doc_id"]] = {
             "sha256": fsi_engine.compute_excerpt_sha256(dataset, ticker),
-            "passages": {passage["text"] for passage in fsi_engine.canonical_excerpt_passages(dataset, ticker)},
+            "passages": {
+                passage["text"]
+                for passage in fsi_engine.canonical_excerpt_passages(
+                    dataset, ticker
+                )
+            },
         }
     return index
 
@@ -434,32 +566,61 @@ def _iter_provenance(node: Any) -> Iterator[dict[str, Any]]:
             yield from _iter_provenance(value)
 
 
-def check_citations(result: Any, index: dict[str, dict[str, Any]], error: str = "") -> Check:
+def check_citations(
+    result: Any, index: dict[str, dict[str, Any]], error: str = ""
+) -> Check:
     """Every provenance entry must quote a bundled passage exactly and carry that excerpt's hash.
 
     The hash is compared with one recomputed from the passages, not with the stored value.
     """
     label = "provenance entries quote a bundled passage exactly and carry its excerpt hash"
     if error:
-        return Check(TIER_DETERMINISTIC, "citation", label, FAIL, f"golden call failed: {error}")
+        return Check(
+            TIER_DETERMINISTIC,
+            "citation",
+            label,
+            FAIL,
+            f"golden call failed: {error}",
+        )
     entries = list(_iter_provenance(result))
     if not entries:
-        return Check(TIER_DETERMINISTIC, "citation", label, FAIL, "no provenance entries in the tool result")
+        return Check(
+            TIER_DETERMINISTIC,
+            "citation",
+            label,
+            FAIL,
+            "no provenance entries in the tool result",
+        )
     problems: list[str] = []
     for entry in entries:
         document = index.get(str(entry["doc_id"]))
         if document is None:
             problems.append(f"{entry['doc_id']}: unknown document")
         elif entry["verbatim_quote"] not in document["passages"]:
-            problems.append(f"{entry['doc_id']}: quoted passage is not in the bundled excerpt")
+            problems.append(
+                f"{entry['doc_id']}: quoted passage is not in the bundled excerpt"
+            )
         elif entry["sha256"] != document["sha256"]:
-            problems.append(f"{entry['doc_id']}: sha256 does not match the bundled excerpt")
-        elif any(extra.get("text") not in document["passages"] for extra in entry.get("supporting_passages") or []):
-            problems.append(f"{entry['doc_id']}: a supporting passage is not in the bundled excerpt")
+            problems.append(
+                f"{entry['doc_id']}: sha256 does not match the bundled excerpt"
+            )
+        elif any(
+            extra.get("text") not in document["passages"]
+            for extra in entry.get("supporting_passages") or []
+        ):
+            problems.append(
+                f"{entry['doc_id']}: a supporting passage is not in the bundled excerpt"
+            )
     detail = f"{len(entries) - len(problems)}/{len(entries)} entries verified"
     if problems:
         detail += "; " + "; ".join(problems[:3])
-    return Check(TIER_DETERMINISTIC, "citation", label, FAIL if problems else PASS, detail)
+    return Check(
+        TIER_DETERMINISTIC,
+        "citation",
+        label,
+        FAIL if problems else PASS,
+        detail,
+    )
 
 
 # --------------------------------------------------------------------------- live assertions
@@ -476,25 +637,30 @@ def _same_value(actual: Any, expected: Any) -> bool:
     if isinstance(expected, bool) or isinstance(actual, bool):
         return str(actual).strip().lower() == str(expected).strip().lower()
     try:
-        return Decimal(str(actual).replace(",", "").strip()) == Decimal(str(expected).strip())
+        return Decimal(str(actual).replace(",", "").strip()) == Decimal(
+            str(expected).strip()
+        )
     except InvalidOperation:
         return str(actual).strip().lower() == str(expected).strip().lower()
 
 
 def _normalized_call_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
     """Unwrap ADK's ``{"params": {...}}`` envelope and fill parameter defaults."""
-    inner = args.get("params") if isinstance(args.get("params"), dict) else args
+    params = args.get("params")
+    inner: dict[str, Any] = params if isinstance(params, dict) else args
     model = tools.PARAM_MODELS.get(name)
     if model is None:
         return dict(inner)
     try:
         return model(**inner).model_dump()
-    except Exception:  # noqa: BLE001 - a malformed call is graded on its raw arguments
+    except Exception:
         return dict(inner)
 
 
 MIN_QUOTATION_CHARS = 40
-_TYPOGRAPHIC_QUOTES = str.maketrans({"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"'})
+_TYPOGRAPHIC_QUOTES = str.maketrans(
+    {"\u2018": "'", "\u2019": "'", "\u201c": '"', "\u201d": '"'}
+)
 _ELISION_RE = re.compile(r"\[\s*(?:\.\.\.|\u2026)\s*\]|\.\.\.|\u2026")
 _PARENTHETICAL_RE = re.compile(r"\([^()]*\)")
 # CommonMark: a backslash before ASCII punctuation displays the punctuation alone.
@@ -518,7 +684,9 @@ def _is_verbatim(span: str, passages: list[str]) -> bool:
     """
     parts = [" ".join(part.split()) for part in _ELISION_RE.split(span)]
     parts = [part for part in parts if part]
-    return bool(parts) and all(any(part in passage for passage in passages) for part in parts)
+    return bool(parts) and all(
+        any(part in passage for passage in passages) for part in parts
+    )
 
 
 @dataclass
@@ -539,9 +707,19 @@ def _quotation_marks(flat: str) -> list[int]:
     """
     nested: set[int] = set()
     for parenthetical in _PARENTHETICAL_RE.finditer(flat):
-        inside = [parenthetical.start() + i for i, char in enumerate(parenthetical.group()) if char == '"']
+        inside = [
+            parenthetical.start() + i
+            for i, char in enumerate(parenthetical.group())
+            if char == '"'
+        ]
         pairs = list(zip(inside[::2], inside[1::2], strict=False))
-        if inside and len(inside) % 2 == 0 and all(end - start - 1 < MIN_QUOTATION_CHARS for start, end in pairs):
+        if (
+            inside
+            and len(inside) % 2 == 0
+            and all(
+                end - start - 1 < MIN_QUOTATION_CHARS for start, end in pairs
+            )
+        ):
             nested.update(inside)
     return [i for i, char in enumerate(flat) if char == '"' and i not in nested]
 
@@ -603,7 +781,9 @@ def audit_quotations(text: str, passages: list[str]) -> QuotationAudit:
     balanced = len(marks) % 2 == 0
     verbatim, invented = _pair_quotations(flat, marks, passages, 0)
     if not balanced:
-        other_verbatim, other_invented = _pair_quotations(flat, marks, passages, 1)
+        other_verbatim, other_invented = _pair_quotations(
+            flat, marks, passages, 1
+        )
         verbatim.update(other_verbatim)
         invented.update(other_invented)
     return QuotationAudit(
@@ -636,22 +816,54 @@ def _figure_review_check(
     """
     label = "second-model review finds no unsupported figure"
     if reviewer is None:
-        return Check(TIER_RESPONSE, metric, label, NOT_RUN, "no reviewer was configured")
+        return Check(
+            TIER_RESPONSE, metric, label, NOT_RUN, "no reviewer was configured"
+        )
     try:
         review = reviewer.review(
-            question=prompt, tool_calls=trace.tool_calls, tool_results=trace.tool_results, answer=trace.final_text
+            question=prompt,
+            tool_calls=trace.tool_calls,
+            tool_results=trace.tool_results,
+            answer=trace.final_text,
         )
-    except Exception as exc:  # noqa: BLE001 - a reviewer failure is not evidence about the agent
-        return Check(TIER_RESPONSE, metric, label, NOT_RUN, f"review did not run: {type(exc).__name__}: {exc}"[:400])
+    except Exception as exc:
+        return Check(
+            TIER_RESPONSE,
+            metric,
+            label,
+            NOT_RUN,
+            f"review did not run: {type(exc).__name__}: {exc}"[:400],
+        )
     if retry_sink is not None:
         retry_sink.append(int(getattr(review, "retry_count", 0) or 0))
     if review.status == answer_review.STATUS_NOT_RUN:
-        return Check(TIER_RESPONSE, metric, label, NOT_RUN, f"review did not run: {review.detail}"[:400])
+        return Check(
+            TIER_RESPONSE,
+            metric,
+            label,
+            NOT_RUN,
+            f"review did not run: {review.detail}"[:400],
+        )
     if review.status == answer_review.STATUS_FAIL:
-        named = "; ".join(f"{problem['number']}: {problem['reason']}" for problem in review.problems[:4])
+        named = "; ".join(
+            f"{problem['number']}: {problem['reason']}"
+            for problem in review.problems[:4]
+        )
         detail = named or "the reviewer returned fail without naming a figure"
-        return Check(TIER_RESPONSE, metric, label, FAIL, f"{review.model}: {detail}{_unsourced_detail(review)}"[:900])
-    return Check(TIER_RESPONSE, metric, label, PASS, f"reviewed by {review.model}{_unsourced_detail(review)}"[:900])
+        return Check(
+            TIER_RESPONSE,
+            metric,
+            label,
+            FAIL,
+            f"{review.model}: {detail}{_unsourced_detail(review)}"[:900],
+        )
+    return Check(
+        TIER_RESPONSE,
+        metric,
+        label,
+        PASS,
+        f"reviewed by {review.model}{_unsourced_detail(review)}"[:900],
+    )
 
 
 def _live_assertion_check(
@@ -668,37 +880,92 @@ def _live_assertion_check(
         tool = str(assertion["tool"])
         called = [call["name"] for call in trace.tool_calls]
         status = PASS if tool in called else FAIL
-        return Check(TIER_TRAJECTORY, "trajectory", f"calls {tool}", status, f"tools called: {called or 'none'}")
+        return Check(
+            TIER_TRAJECTORY,
+            "trajectory",
+            f"calls {tool}",
+            status,
+            f"tools called: {called or 'none'}",
+        )
 
     if kind == "tool_args":
         tool = str(assertion["tool"])
         expected = dict(assertion.get("args") or {})
         label = f"{tool} called with {expected}"
-        candidates = [_normalized_call_args(tool, call["args"]) for call in trace.tool_calls if call["name"] == tool]
+        candidates = [
+            _normalized_call_args(tool, call["args"])
+            for call in trace.tool_calls
+            if call["name"] == tool
+        ]
         for candidate in candidates:
-            if all(key in candidate and _same_value(candidate[key], value) for key, value in expected.items()):
-                return Check(TIER_TRAJECTORY, "trajectory", label, PASS, f"args={candidate}")
-        return Check(TIER_TRAJECTORY, "trajectory", label, FAIL, f"calls to {tool}: {candidates or 'none'}")
+            if all(
+                key in candidate and _same_value(candidate[key], value)
+                for key, value in expected.items()
+            ):
+                return Check(
+                    TIER_TRAJECTORY,
+                    "trajectory",
+                    label,
+                    PASS,
+                    f"args={candidate}",
+                )
+        return Check(
+            TIER_TRAJECTORY,
+            "trajectory",
+            label,
+            FAIL,
+            f"calls to {tool}: {candidates or 'none'}",
+        )
 
     metric = str(assertion.get("metric", DEFAULT_METRICS.get(kind, "response")))
     if not trace.final_text.strip():
-        return Check(TIER_RESPONSE, metric, kind, FAIL, "the agent returned no final text")
+        return Check(
+            TIER_RESPONSE,
+            metric,
+            kind,
+            FAIL,
+            "the agent returned no final text",
+        )
     if kind == "response_figures_reviewed":
-        return _figure_review_check(trace, metric, prompt, reviewer, retry_sink=reviewer_retries)
+        return _figure_review_check(
+            trace, metric, prompt, reviewer, retry_sink=reviewer_retries
+        )
     normalized = _normalize_text(trace.final_text)
 
     if kind == "response_mentions":
         options = [str(option) for option in assertion.get("any_of") or []]
-        hits = [option for option in options if _normalize_text(option) in normalized]
-        return Check(TIER_RESPONSE, metric, f"mentions one of {options}", PASS if hits else FAIL, f"found: {hits or 'none'}")
+        hits = [
+            option
+            for option in options
+            if _normalize_text(option) in normalized
+        ]
+        return Check(
+            TIER_RESPONSE,
+            metric,
+            f"mentions one of {options}",
+            PASS if hits else FAIL,
+            f"found: {hits or 'none'}",
+        )
 
     if kind == "response_excludes":
         options = [str(option) for option in assertion.get("none_of") or []]
-        hits = [option for option in options if _normalize_text(option) in normalized]
-        return Check(TIER_RESPONSE, metric, f"mentions none of {options}", FAIL if hits else PASS, f"found: {hits or 'none'}")
+        hits = [
+            option
+            for option in options
+            if _normalize_text(option) in normalized
+        ]
+        return Check(
+            TIER_RESPONSE,
+            metric,
+            f"mentions none of {options}",
+            FAIL if hits else PASS,
+            f"found: {hits or 'none'}",
+        )
 
     passages = [
-        _plain_quotes(" ".join(passage.split())) for document in index.values() for passage in document["passages"]
+        _plain_quotes(" ".join(passage.split()))
+        for document in index.values()
+        for passage in document["passages"]
     ]
     audit = audit_quotations(trace.final_text, passages)
     minimum = int(assertion.get("min_quotes", 0))
@@ -710,8 +977,16 @@ def _live_assertion_check(
     if audit.invented:
         detail += f"; first: {audit.invented[0][:120]!r}"
     if not audit.balanced:
-        detail += "; quotation marks are unbalanced, so both pairings were checked"
-    return Check(TIER_RESPONSE, metric, "quoted passages are verbatim", PASS if passed else FAIL, detail)
+        detail += (
+            "; quotation marks are unbalanced, so both pairings were checked"
+        )
+    return Check(
+        TIER_RESPONSE,
+        metric,
+        "quoted passages are verbatim",
+        PASS if passed else FAIL,
+        detail,
+    )
 
 
 # --------------------------------------------------------------------------- live execution
@@ -728,6 +1003,114 @@ async def _run_agent_cases(
     from google.adk.runners import InMemoryRunner
     from google.genai import types
 
+    async def _consume_turn(
+        runner: Any, session_id: str, prompt_text: str, active_trace: AgentTrace
+    ) -> str:
+        message = types.Content(
+            role="user", parts=[types.Part(text=prompt_text)]
+        )
+        turn_text = ""
+        async for event in runner.run_async(
+            user_id="eval", session_id=session_id, new_message=message
+        ):
+            for call in event.get_function_calls():
+                active_trace.tool_calls.append(
+                    {"name": call.name, "args": dict(call.args or {})}
+                )
+            for result in event.get_function_responses():
+                resp_dict = dict(result.response or {})
+                active_trace.tool_results.append(
+                    {"name": result.name, "response": resp_dict}
+                )
+                active_trace.tool_payload_bytes += len(
+                    json.dumps(
+                        resp_dict, ensure_ascii=False, default=str
+                    ).encode("utf-8")
+                )
+            usage_meta = (
+                None
+                if getattr(event, "partial", False)
+                else getattr(event, "usage_metadata", None)
+            )
+            if usage_meta is not None:
+                active_trace.prompt_tokens += int(
+                    getattr(usage_meta, "prompt_token_count", None) or 0
+                )
+                active_trace.candidates_tokens += int(
+                    getattr(usage_meta, "candidates_token_count", None) or 0
+                )
+                active_trace.thoughts_tokens += int(
+                    getattr(usage_meta, "thoughts_token_count", None) or 0
+                )
+                active_trace.total_tokens += int(
+                    getattr(usage_meta, "total_token_count", None) or 0
+                )
+            if (
+                event.is_final_response()
+                and event.content
+                and event.content.parts
+            ):
+                text = "".join(
+                    part.text or ""
+                    for part in event.content.parts
+                    if not getattr(part, "thought", False)
+                )
+                # An agent built with the chat-time review appends a note after its answer; the answer is graded.
+                if text.strip() and not answer_review.is_review_note(text):
+                    turn_text = text
+        return turn_text
+
+    async def _execute_case(
+        active_case: dict[str, Any], active_trace: AgentTrace
+    ) -> None:
+        runner = InMemoryRunner(agent=agent, app_name="fsi_eval")
+        session = await runner.session_service.create_session(
+            app_name="fsi_eval", user_id="eval"
+        )
+        prompt_text = str(active_case["prompt"])
+        turn1_text = await _consume_turn(
+            runner, session.id, prompt_text, active_trace
+        )
+        if turn1_text.strip():
+            active_trace.final_text = turn1_text
+        if active_trace.tool_results:
+            active_trace.rule1_prose_math_flags = (
+                answer_review.detect_ungrounded_prose_numbers(
+                    active_trace.final_text,
+                    active_trace.tool_results,
+                    prompt_text,
+                )
+            )
+            has_side_effect = any(
+                call.get("name") in answer_review.SIDE_EFFECT_TOOLS
+                for call in active_trace.tool_calls
+            )
+            if (
+                answer_review.rule1_nudge_enabled()
+                and active_trace.rule1_prose_math_flags
+                and not has_side_effect
+            ):
+                active_trace.rule1_nudged = True
+                prev_text = active_trace.final_text
+                try:
+                    nudge_text = answer_review.rule1_nudge_prompt(
+                        active_trace.rule1_prose_math_flags
+                    )
+                    turn2_text = await _consume_turn(
+                        runner, session.id, nudge_text, active_trace
+                    )
+                    if turn2_text.strip():
+                        active_trace.final_text = turn2_text
+                except Exception:
+                    active_trace.final_text = prev_text
+                active_trace.rule1_prose_math_flags = (
+                    answer_review.detect_ungrounded_prose_numbers(
+                        active_trace.final_text,
+                        active_trace.tool_results,
+                        prompt_text,
+                    )
+                )
+
     traces: dict[str, AgentTrace] = {}
     total = len(cases)
     for index, case in enumerate(cases):
@@ -737,77 +1120,28 @@ async def _run_agent_cases(
         traces[case["id"]] = trace
         case_started = time.perf_counter()
 
-        async def _consume_turn(runner: Any, session_id: str, prompt_text: str) -> str:
-            message = types.Content(role="user", parts=[types.Part(text=prompt_text)])
-            turn_text = ""
-            async for event in runner.run_async(user_id="eval", session_id=session_id, new_message=message):
-                for call in event.get_function_calls():
-                    trace.tool_calls.append({"name": call.name, "args": dict(call.args or {})})
-                for result in event.get_function_responses():
-                    resp_dict = dict(result.response or {})
-                    trace.tool_results.append({"name": result.name, "response": resp_dict})
-                    trace.tool_payload_bytes += len(
-                        json.dumps(resp_dict, ensure_ascii=False, default=str).encode("utf-8")
-                    )
-                usage_meta = None if getattr(event, "partial", False) else getattr(event, "usage_metadata", None)
-                if usage_meta is not None:
-                    trace.prompt_tokens += int(getattr(usage_meta, "prompt_token_count", None) or 0)
-                    trace.candidates_tokens += int(getattr(usage_meta, "candidates_token_count", None) or 0)
-                    trace.thoughts_tokens += int(getattr(usage_meta, "thoughts_token_count", None) or 0)
-                    trace.total_tokens += int(getattr(usage_meta, "total_token_count", None) or 0)
-                if event.is_final_response() and event.content and event.content.parts:
-                    text = "".join(
-                        part.text or "" for part in event.content.parts if not getattr(part, "thought", False)
-                    )
-                    # An agent built with the chat-time review appends a note after its answer; the answer is graded.
-                    if text.strip() and not answer_review.is_review_note(text):
-                        turn_text = text
-            return turn_text
-
-        async def _execute_case() -> None:
-            runner = InMemoryRunner(agent=agent, app_name="fsi_eval")
-            session = await runner.session_service.create_session(app_name="fsi_eval", user_id="eval")
-            prompt_text = str(case["prompt"])
-            turn1_text = await _consume_turn(runner, session.id, prompt_text)
-            if turn1_text.strip():
-                trace.final_text = turn1_text
-            if trace.tool_results:
-                trace.rule1_prose_math_flags = answer_review.detect_ungrounded_prose_numbers(
-                    trace.final_text, trace.tool_results, prompt_text
-                )
-                has_side_effect = any(
-                    call.get("name") in answer_review.SIDE_EFFECT_TOOLS for call in trace.tool_calls
-                )
-                if (
-                    answer_review.rule1_nudge_enabled()
-                    and trace.rule1_prose_math_flags
-                    and not has_side_effect
-                ):
-                    trace.rule1_nudged = True
-                    prev_text = trace.final_text
-                    try:
-                        nudge_text = answer_review.rule1_nudge_prompt(trace.rule1_prose_math_flags)
-                        turn2_text = await _consume_turn(runner, session.id, nudge_text)
-                        if turn2_text.strip():
-                            trace.final_text = turn2_text
-                    except Exception:  # noqa: BLE001 - fail-open preserving Turn 1 answer
-                        trace.final_text = prev_text
-                    trace.rule1_prose_math_flags = answer_review.detect_ungrounded_prose_numbers(
-                        trace.final_text, trace.tool_results, prompt_text
-                    )
-
         with llm_retry.scoped_retry_counter() as retry_stats:
             try:
-                await asyncio.wait_for(_execute_case(), timeout=case_timeout_s)
-            except asyncio.TimeoutError:
+                await asyncio.wait_for(
+                    _execute_case(case, trace), timeout=case_timeout_s
+                )
+            except TimeoutError:
                 trace.error = f"TimeoutError: case {case['id']} exceeded {case_timeout_s:g}s"
-                return traces, f"live run stopped at case {case['id']}: {trace.error}"
-            except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - any runtime failure stops the live run
+                return (
+                    traces,
+                    f"live run stopped at case {case['id']}: {trace.error}",
+                )
+            except (Exception, asyncio.CancelledError) as exc:
                 trace.error = f"{type(exc).__name__}: {exc}"[:600]
-                return traces, f"live run stopped at case {case['id']}: {trace.error}"
+                return (
+                    traces,
+                    f"live run stopped at case {case['id']}: {trace.error}",
+                )
             finally:
                 trace.retry_count = retry_stats.retries
-                trace.elapsed_ms = round((time.perf_counter() - case_started) * 1000.0, 1)
+                trace.elapsed_ms = round(
+                    (time.perf_counter() - case_started) * 1000.0, 1
+                )
                 llm_retry.log_event(
                     "eval_case_trace",
                     case_id=case["id"],
@@ -889,17 +1223,25 @@ def compute_agent_config_sha256(
         "agent_model": tools.resolve_default_model(model),
         "reviewer_model": _resolve_reviewer_model(reviewer_model),
         "judge_model": _resolve_judge_model(judge_model),
-        "eval_yaml_sha256": hashlib.sha256(EVAL_YAML_PATH.read_bytes()).hexdigest(),
-        "reported_financials_sha256": reported_financials.bundle_summary()["dataset_sha256"],
+        "eval_yaml_sha256": hashlib.sha256(
+            EVAL_YAML_PATH.read_bytes()
+        ).hexdigest(),
+        "reported_financials_sha256": reported_financials.bundle_summary()[
+            "dataset_sha256"
+        ],
     }
-    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    raw = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    ).encode("utf-8")
     return hashlib.sha256(raw).hexdigest()
 
 
 class GeminiRubricJudge:
     """Rubric judge: one structured-output Gemini call per case through ``google-genai`` on Vertex AI."""
 
-    def __init__(self, model: str | None = None, client: Any | None = None) -> None:
+    def __init__(
+        self, model: str | None = None, client: Any | None = None
+    ) -> None:
         self.model_name = _resolve_judge_model(model)
         self._client = client
         self.last_retry_count = 0
@@ -928,14 +1270,20 @@ class GeminiRubricJudge:
         """Return one verdict per rubric line. Raises if the judge output is malformed."""
         from google.genai import types
 
-        calls = "\n".join(f"- {call['name']}({json.dumps(call['args'], sort_keys=True)})" for call in tool_calls)
+        calls = "\n".join(
+            f"- {call['name']}({json.dumps(call['args'], sort_keys=True)})"
+            for call in tool_calls
+        )
         contents = (
             f"USER PROMPT:\n{prompt}\n\n"
             f"TOOL CALLS MADE BY THE AGENT:\n{calls or '- none'}\n\n"
             "REFERENCE FACTS (from the deterministic engine):\n"
             + "\n".join(f"- {fact}" for fact in reference or ["none"])
             + f"\n\nAGENT RESPONSE:\n{response}\n\nRUBRIC LINES:\n"
-            + "\n".join(f"{number}. {line}" for number, line in enumerate(rubric, start=1))
+            + "\n".join(
+                f"{number}. {line}"
+                for number, line in enumerate(rubric, start=1)
+            )
         )
         config = types.GenerateContentConfig(
             system_instruction=_JUDGE_SYSTEM,
@@ -956,7 +1304,10 @@ class GeminiRubricJudge:
                     config=config,
                 ),
                 stats=stats,
-                logger_context={"caller": "rubric_judge", "model": self.model_name},
+                logger_context={
+                    "caller": "rubric_judge",
+                    "model": self.model_name,
+                },
             )
         finally:
             self.last_retry_count = stats.retries
@@ -964,9 +1315,14 @@ class GeminiRubricJudge:
         verdicts = json.loads(result.text or "{}").get("verdicts", [])
         by_index = {int(item["index"]): item for item in verdicts}
         if sorted(by_index) != list(range(1, len(rubric) + 1)):
-            raise ValueError(f"judge returned verdicts for lines {sorted(by_index)}, expected 1..{len(rubric)}")
+            raise ValueError(
+                f"judge returned verdicts for lines {sorted(by_index)}, expected 1..{len(rubric)}"
+            )
         return [
-            {"verdict": str(by_index[number]["verdict"]), "reason": str(by_index[number]["reason"])}
+            {
+                "verdict": str(by_index[number]["verdict"]),
+                "reason": str(by_index[number]["reason"]),
+            }
             for number in range(1, len(rubric) + 1)
         ]
 
@@ -978,11 +1334,17 @@ def _reference_facts(case: dict[str, Any]) -> list[str]:
     golden = (case.get("metadata") or {}).get("golden_call") or {}
     facts: list[str] = []
     if golden:
-        facts.append(f"golden call: {golden.get('tool')}({json.dumps(golden.get('args') or {}, sort_keys=True)})")
+        facts.append(
+            f"golden call: {golden.get('tool')}({json.dumps(golden.get('args') or {}, sort_keys=True)})"
+        )
     for assertion in case["assertions"]:
         if assertion.get("type") == "golden_field":
-            operator = next(op for op in ("equals", "contains", "gte") if op in assertion)
-            facts.append(f"{assertion['path']} {operator} {assertion[operator]!r}")
+            operator = next(
+                op for op in ("equals", "contains", "gte") if op in assertion
+            )
+            facts.append(
+                f"{assertion['path']} {operator} {assertion[operator]!r}"
+            )
     return facts
 
 
@@ -1004,22 +1366,37 @@ def _grade_case(
     golden_error = ""
     if golden:
         try:
-            golden_result = GOLDEN_CALLS[golden["tool"]](dict(golden.get("args") or {}))
-        except Exception as exc:  # noqa: BLE001 - a crashing golden call fails its checks
+            golden_result = GOLDEN_CALLS[golden["tool"]](
+                dict(golden.get("args") or {})
+            )
+        except Exception as exc:
             golden_error = f"{type(exc).__name__}: {exc}"
 
-    def skipped(tier: str, metric: str, label: str, mandatory: bool = True) -> Check:
+    def skipped(
+        tier: str, metric: str, label: str, mandatory: bool = True
+    ) -> Check:
         if mode == MODE_OFFLINE:
             reason = "live only: run with --live to evaluate the agent"
         else:
-            reason = live_block or (trace.error if trace else "") or "the agent was not run for this case"
+            reason = (
+                live_block
+                or (trace.error if trace else "")
+                or "the agent was not run for this case"
+            )
         return Check(tier, metric, label, NOT_RUN, reason, mandatory)
 
-    live_ready = mode == MODE_LIVE and trace is not None and not trace.error and not live_block
+    live_ready = (
+        mode == MODE_LIVE
+        and trace is not None
+        and not trace.error
+        and not live_block
+    )
     for assertion in case["assertions"]:
         kind = str(assertion["type"])
         if kind == "golden_field":
-            checks.append(_golden_field_check(assertion, golden_result, golden_error))
+            checks.append(
+                _golden_field_check(assertion, golden_result, golden_error)
+            )
         elif kind == "golden_citations":
             checks.append(check_citations(golden_result, index, golden_error))
         elif live_ready and trace is not None:
@@ -1034,14 +1411,29 @@ def _grade_case(
                 )
             )
         else:
-            tier = TIER_TRAJECTORY if kind in TRAJECTORY_ASSERTIONS else TIER_RESPONSE
-            default_metric = "trajectory" if tier == TIER_TRAJECTORY else DEFAULT_METRICS.get(kind, "response")
-            checks.append(skipped(tier, str(assertion.get("metric", default_metric)), kind))
+            tier = (
+                TIER_TRAJECTORY
+                if kind in TRAJECTORY_ASSERTIONS
+                else TIER_RESPONSE
+            )
+            default_metric = (
+                "trajectory"
+                if tier == TIER_TRAJECTORY
+                else DEFAULT_METRICS.get(kind, "response")
+            )
+            checks.append(
+                skipped(
+                    tier, str(assertion.get("metric", default_metric)), kind
+                )
+            )
 
     rubric = [str(line) for line in case["rubric"]]
     mandatory_flags = ["MUST" in line for line in rubric]
     if not live_ready or trace is None or judge is None:
-        checks.extend(skipped(TIER_RUBRIC, "rubric", line, flag) for line, flag in zip(rubric, mandatory_flags))
+        checks.extend(
+            skipped(TIER_RUBRIC, "rubric", line, flag)
+            for line, flag in zip(rubric, mandatory_flags, strict=True)
+        )
         return checks
     if not judge_state.get("error"):
         try:
@@ -1052,18 +1444,37 @@ def _grade_case(
                 reference=_reference_facts(case),
                 rubric=rubric,
             )
-            for line, flag, verdict in zip(rubric, mandatory_flags, verdicts):
+            for line, flag, verdict in zip(
+                rubric, mandatory_flags, verdicts, strict=False
+            ):
                 status = PASS if verdict["verdict"] == PASS else FAIL
-                checks.append(Check(TIER_RUBRIC, "rubric", line, status, verdict["reason"], flag))
+                checks.append(
+                    Check(
+                        TIER_RUBRIC,
+                        "rubric",
+                        line,
+                        status,
+                        verdict["reason"],
+                        flag,
+                    )
+                )
             return checks
-        except Exception as exc:  # noqa: BLE001 - judge failure is not evidence about the agent
-            judge_state["error"] = f"judge error: {type(exc).__name__}: {exc}"[:400]
-    for line, flag in zip(rubric, mandatory_flags):
-        checks.append(Check(TIER_RUBRIC, "rubric", line, NOT_RUN, judge_state["error"], flag))
+        except Exception as exc:
+            judge_state["error"] = f"judge error: {type(exc).__name__}: {exc}"[
+                :400
+            ]
+    for line, flag in zip(rubric, mandatory_flags, strict=True):
+        checks.append(
+            Check(
+                TIER_RUBRIC, "rubric", line, NOT_RUN, judge_state["error"], flag
+            )
+        )
     return checks
 
 
-def evaluate_gates(checks: list[Check], thresholds: dict[str, float]) -> list[dict[str, Any]]:
+def evaluate_gates(
+    checks: list[Check], thresholds: dict[str, float]
+) -> list[dict[str, Any]]:
     """Measure every gate over the mandatory checks that actually ran."""
     results: list[dict[str, Any]] = []
     for spec in GATE_SPECS:
@@ -1078,7 +1489,11 @@ def evaluate_gates(checks: list[Check], thresholds: dict[str, float]) -> list[di
         passed = sum(1 for check in ran if check.status == PASS)
         threshold = thresholds[spec.name]
         value = round(100.0 * passed / len(ran), 2) if ran else None
-        status = NOT_EVALUATED if value is None else (PASS if value >= threshold else FAIL)
+        status = (
+            NOT_EVALUATED
+            if value is None
+            else (PASS if value >= threshold else FAIL)
+        )
         results.append(
             {
                 "gate": spec.name,
@@ -1107,11 +1522,19 @@ def decide_verdict(
         return record_decision.VERDICT_BLOCKED
     if partial_suite:
         return record_decision.VERDICT_INCOMPLETE
-    not_run = [check for check in checks if check.mandatory and check.status == NOT_RUN]
+    not_run = [
+        check for check in checks if check.mandatory and check.status == NOT_RUN
+    ]
     if not not_run and all(gate["status"] == PASS for gate in gate_results):
         return record_decision.VERDICT_RELEASE_ELIGIBLE
-    offline_gates_pass = all(gate["status"] == PASS for gate in gate_results if not gate["live_only"])
-    if mode == MODE_OFFLINE and offline_gates_pass and all(check.tier in LIVE_TIERS for check in not_run):
+    offline_gates_pass = all(
+        gate["status"] == PASS for gate in gate_results if not gate["live_only"]
+    )
+    if (
+        mode == MODE_OFFLINE
+        and offline_gates_pass
+        and all(check.tier in LIVE_TIERS for check in not_run)
+    ):
         return record_decision.VERDICT_DETERMINISTIC_ONLY
     return record_decision.VERDICT_INCOMPLETE
 
@@ -1211,7 +1634,7 @@ def _run_eval(
     if mode not in (MODE_OFFLINE, MODE_LIVE):
         raise ValueError(f"Unknown eval mode {mode!r}.")
     started = time.perf_counter()
-    started_at = datetime.now(timezone.utc)
+    started_at = datetime.now(UTC)
     thresholds = merge_gates(gates)
     all_cases = cases if cases is not None else load_cases()
     if cases is not None:
@@ -1238,20 +1661,33 @@ def _run_eval(
 
                 # The evaluated agent has the eleven evaluated tools, whatever the environment switches on.
                 agent = agent_module.build_root_agent(
-                    review=False, filing_text=False, ltm_financials=False, market_data=False
+                    review=False,
+                    filing_text=False,
+                    ltm_financials=False,
+                    market_data=False,
                 )
             if judge is None:
                 judge = GeminiRubricJudge()
             if reviewer is None:
-                reviewer = answer_review.GeminiAnswerReviewer(timeout_s=LIVE_REVIEWER_TIMEOUT_S)
+                reviewer = answer_review.GeminiAnswerReviewer(
+                    timeout_s=LIVE_REVIEWER_TIMEOUT_S
+                )
             agent_model = _model_label(agent.model)
             judge_model = judge.model_name
             reviewer_model = reviewer.model_name
-            traces, live_error = asyncio.run(_run_agent_cases(agent, selected, on_progress=on_progress))
-        except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - setup failure leaves every live check not_run
-            live_error = f"live evaluation could not start: {type(exc).__name__}: {exc}"[:600]
+            traces, live_error = asyncio.run(
+                _run_agent_cases(agent, selected, on_progress=on_progress)
+            )
+        except (Exception, asyncio.CancelledError) as exc:
+            live_error = (
+                f"live evaluation could not start: {type(exc).__name__}: {exc}"[
+                    :600
+                ]
+            )
 
-    judge_retries_before = int(getattr(judge, "total_retries", 0) or 0) if judge is not None else 0
+    judge_retries_before = (
+        int(getattr(judge, "total_retries", 0) or 0) if judge is not None else 0
+    )
     reviewer_retries: list[int] = []
     judge_state: dict[str, str] = {}
     case_reports: list[dict[str, Any]] = []
@@ -1279,7 +1715,9 @@ def _run_eval(
             case_status = NOT_RUN
         tiers: dict[str, dict[str, int]] = {}
         for check in checks:
-            bucket = tiers.setdefault(check.tier, {PASS: 0, FAIL: 0, NOT_RUN: 0})
+            bucket = tiers.setdefault(
+                check.tier, {PASS: 0, FAIL: 0, NOT_RUN: 0}
+            )
             bucket[check.status] += 1
         case_reports.append(
             {
@@ -1301,7 +1739,9 @@ def _run_eval(
                         "tool_payload_bytes": trace.tool_payload_bytes,
                         "retry_count": trace.retry_count,
                         "elapsed_ms": trace.elapsed_ms,
-                        "rule1_prose_math_flags": list(trace.rule1_prose_math_flags),
+                        "rule1_prose_math_flags": list(
+                            trace.rule1_prose_math_flags
+                        ),
                         "rule1_nudged": trace.rule1_nudged,
                     }
                     if trace is not None
@@ -1310,16 +1750,31 @@ def _run_eval(
             }
         )
 
-    ran_traces = [traces[case["id"]] for case in selected if case["id"] in traces]
+    ran_traces = [
+        traces[case["id"]] for case in selected if case["id"] in traces
+    ]
     if ran_traces:
         total_tokens = sum(t.total_tokens for t in ran_traces)
         mean_tokens = round(total_tokens / len(ran_traces), 1)
         sorted_ms = sorted(t.elapsed_ms for t in ran_traces)
         p95_idx = max(0, math.ceil(0.95 * len(sorted_ms)) - 1)
         p95_elapsed_ms = round(sorted_ms[p95_idx], 1)
-        judge_retries = (int(getattr(judge, "total_retries", 0) or 0) - judge_retries_before) if judge is not None else 0
-        total_retries = sum(t.retry_count for t in ran_traces) + sum(reviewer_retries) + judge_retries
-        rule1_flagged_cases = sum(1 for t in ran_traces if t.rule1_prose_math_flags)
+        judge_retries = (
+            (
+                int(getattr(judge, "total_retries", 0) or 0)
+                - judge_retries_before
+            )
+            if judge is not None
+            else 0
+        )
+        total_retries = (
+            sum(t.retry_count for t in ran_traces)
+            + sum(reviewer_retries)
+            + judge_retries
+        )
+        rule1_flagged_cases = sum(
+            1 for t in ran_traces if t.rule1_prose_math_flags
+        )
     else:
         total_tokens = 0
         mean_tokens = 0.0
@@ -1328,7 +1783,9 @@ def _run_eval(
         rule1_flagged_cases = 0
 
     gate_results = evaluate_gates(all_checks, thresholds)
-    verdict = decide_verdict(mode, gate_results, all_checks, partial_suite=case_ids is not None)
+    verdict = decide_verdict(
+        mode, gate_results, all_checks, partial_suite=case_ids is not None
+    )
     agent_config_sha256 = compute_agent_config_sha256(
         model=agent_model,
         reviewer_model=reviewer_model,
@@ -1358,20 +1815,33 @@ def _run_eval(
             "dataset_sha256": fsi_engine.dataset_fingerprint(dataset),
             "as_of_utc": dataset["metadata"]["as_of_utc"],
             "source_posture": dataset["metadata"]["source_posture"],
-            "excerpt_hash_mismatches": fsi_engine.verify_excerpt_hashes(dataset),
+            "excerpt_hash_mismatches": fsi_engine.verify_excerpt_hashes(
+                dataset
+            ),
             "reported_financials": reported_financials.bundle_summary(),
         },
-        "suite": {"total_cases": len(all_cases), "selected_cases": len(selected)},
+        "suite": {
+            "total_cases": len(all_cases),
+            "selected_cases": len(selected),
+        },
         "thresholds": thresholds,
         "gates": gate_results,
         "verdict": verdict,
         "verdict_label": VERDICT_LABELS[verdict],
         "summary": {
             "checks_total": len(all_checks),
-            "checks_run": sum(1 for check in all_checks if check.status != NOT_RUN),
-            "checks_passed": sum(1 for check in all_checks if check.status == PASS),
-            "checks_failed": sum(1 for check in all_checks if check.status == FAIL),
-            "checks_not_run": sum(1 for check in all_checks if check.status == NOT_RUN),
+            "checks_run": sum(
+                1 for check in all_checks if check.status != NOT_RUN
+            ),
+            "checks_passed": sum(
+                1 for check in all_checks if check.status == PASS
+            ),
+            "checks_failed": sum(
+                1 for check in all_checks if check.status == FAIL
+            ),
+            "checks_not_run": sum(
+                1 for check in all_checks if check.status == NOT_RUN
+            ),
         },
         "cases": case_reports,
     }
@@ -1382,7 +1852,11 @@ def _run_eval(
 
 def evidence_from_report(report: dict[str, Any]) -> dict[str, str]:
     """Reduce a report to the evidence that ``record_decision.record_signoff`` needs."""
-    return {"run_id": str(report["run_id"]), "mode": str(report["mode"]), "verdict": str(report["verdict"])}
+    return {
+        "run_id": str(report["run_id"]),
+        "mode": str(report["mode"]),
+        "verdict": str(report["verdict"]),
+    }
 
 
 def _write_text_atomic(path: Path, body: str) -> None:
@@ -1438,7 +1912,9 @@ def load_latest(
         return None
     report = json.loads(path.read_text(encoding="utf-8"))
     if dataset is not None:
-        if report.get("dataset", {}).get("dataset_sha256") != fsi_engine.dataset_fingerprint(dataset):
+        if report.get("dataset", {}).get(
+            "dataset_sha256"
+        ) != fsi_engine.dataset_fingerprint(dataset):
             return None
         if mode == MODE_LIVE:
             expected_cfg = (
@@ -1506,7 +1982,9 @@ def format_summary(report: dict[str, Any]) -> str:
     if report["live_error"]:
         lines.append(f"LIVE ERROR: {report['live_error']}")
     lines.append("")
-    lines.append(f"{'gate':34s} {'measured':>9s} {'threshold':>10s}  {'checks':>8s}  status")
+    lines.append(
+        f"{'gate':34s} {'measured':>9s} {'threshold':>10s}  {'checks':>8s}  status"
+    )
     for gate in report["gates"]:
         measured = "-" if gate["value"] is None else f"{gate['value']:.1f}%"
         lines.append(
@@ -1536,20 +2014,56 @@ def format_summary(report: dict[str, Any]) -> str:
 
 def main() -> None:
     """CLI entry point. Exit code 0 = pass for the tier that ran, 1 = blocked, 2 = incomplete."""
-    parser = argparse.ArgumentParser(description="Run the Capital Markets Analyst evaluation (EVAL.yaml)")
-    parser.add_argument("--live", action="store_true", help="Run the agent and the rubric judge (needs ADC)")
-    parser.add_argument("--config", default="", help="Path to design-spec.md holding eval_gates overrides")
-    parser.add_argument("--gate", action="append", default=[], metavar="NAME=PERCENT", help="Override one gate")
-    parser.add_argument("--case", action="append", default=None, metavar="ID", help="Run only this case id")
-    parser.add_argument("--json", action="store_true", help="Print the full report as JSON")
-    parser.add_argument("--no-save", action="store_true", help="Do not write the report under _output/eval_runs")
-    parser.add_argument("--out-file", default="", help="Atomically write the full JSON report to this path")
+    parser = argparse.ArgumentParser(
+        description="Run the Capital Markets Analyst evaluation (EVAL.yaml)"
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Run the agent and the rubric judge (needs ADC)",
+    )
+    parser.add_argument(
+        "--config",
+        default="",
+        help="Path to design-spec.md holding eval_gates overrides",
+    )
+    parser.add_argument(
+        "--gate",
+        action="append",
+        default=[],
+        metavar="NAME=PERCENT",
+        help="Override one gate",
+    )
+    parser.add_argument(
+        "--case",
+        action="append",
+        default=None,
+        metavar="ID",
+        help="Run only this case id",
+    )
+    parser.add_argument(
+        "--json", action="store_true", help="Print the full report as JSON"
+    )
+    parser.add_argument(
+        "--no-save",
+        action="store_true",
+        help="Do not write the report under _output/eval_runs",
+    )
+    parser.add_argument(
+        "--out-file",
+        default="",
+        help="Atomically write the full JSON report to this path",
+    )
     parser.add_argument(
         "--progress-stderr",
         action="store_true",
         help="Emit single-line eval_progress JSON objects to stderr during execution",
     )
-    parser.add_argument("--persist-bq", action="store_true", help="Append the run to BigQuery eval_runs")
+    parser.add_argument(
+        "--persist-bq",
+        action="store_true",
+        help="Append the run to BigQuery eval_runs",
+    )
     args = parser.parse_args()
 
     overrides: dict[str, Any] = {}
@@ -1566,7 +2080,11 @@ def main() -> None:
             "total_cases": total,
             "phase": phase,
         }
-        print(json.dumps(payload, separators=(",", ":")), file=sys.stderr, flush=True)
+        print(
+            json.dumps(payload, separators=(",", ":")),
+            file=sys.stderr,
+            flush=True,
+        )
 
     report = run_eval(
         mode=MODE_LIVE if args.live else MODE_OFFLINE,
@@ -1575,7 +2093,9 @@ def main() -> None:
         on_progress=_emit_progress if args.progress_stderr else None,
     )
     if args.out_file:
-        _write_text_atomic(Path(args.out_file), json.dumps(report, indent=2, sort_keys=True))
+        _write_text_atomic(
+            Path(args.out_file), json.dumps(report, indent=2, sort_keys=True)
+        )
     if not args.no_save:
         save_report(report)
     if args.persist_bq:
@@ -1583,10 +2103,16 @@ def main() -> None:
         if not project:
             raise SystemExit("--persist-bq needs GOOGLE_CLOUD_PROJECT.")
         table = persist_to_bigquery(
-            report, project=project, dataset_id=os.environ.get("FSI_BQ_DATASET", "fsi_capital_markets")
+            report,
+            project=project,
+            dataset_id=os.environ.get("FSI_BQ_DATASET", "fsi_capital_markets"),
         )
         print(f"appended run to {table}", file=sys.stderr)
-    print(json.dumps(report, indent=2, sort_keys=True) if args.json else format_summary(report))
+    print(
+        json.dumps(report, indent=2, sort_keys=True)
+        if args.json
+        else format_summary(report)
+    )
 
     if report["verdict"] == record_decision.VERDICT_BLOCKED:
         raise SystemExit(1)

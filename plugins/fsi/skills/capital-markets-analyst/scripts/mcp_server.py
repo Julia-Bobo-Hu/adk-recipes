@@ -22,8 +22,8 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from pathlib import Path
 import sys
+from pathlib import Path
 from typing import Annotated, Any
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
@@ -79,8 +79,14 @@ BookName = Annotated[
         "alternative to book_id: give one of the two."
     ),
 ]
-RateBps = Annotated[ripple_view.DecimalText, Field(description=_BOOK_PARAMS["rate_bps"].description)]
-OilPct = Annotated[ripple_view.DecimalText, Field(description=_BOOK_PARAMS["oil_pct"].description)]
+RateBps = Annotated[
+    ripple_view.DecimalText,
+    Field(description=_BOOK_PARAMS["rate_bps"].description),
+]
+OilPct = Annotated[
+    ripple_view.DecimalText,
+    Field(description=_BOOK_PARAMS["oil_pct"].description),
+]
 RippleResult = Annotated[types.CallToolResult, ripple_view.RippleView]
 
 # How a host's model is asked to handle what these tools return. That model is not the skill's evaluated
@@ -102,13 +108,19 @@ class StrictArgumentsServer(MCPServer):
     the call instead tells the model which arguments exist, so it can correct itself.
     """
 
-    async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
+    async def call_tool(
+        self, name: str, arguments: dict[str, Any], context: Any = None
+    ) -> Any:
         tool = self._tool_manager.get_tool(name)
         if tool is not None:
             declared = sorted((tool.parameters or {}).get("properties", {}))
             unknown = sorted(set(arguments or {}) - set(declared))
             if unknown:
-                hint = f" Covered books: {_BOOKS_TEXT}." if "book_id" in declared else ""
+                hint = (
+                    f" Covered books: {_BOOKS_TEXT}."
+                    if "book_id" in declared
+                    else ""
+                )
                 raise ToolError(
                     f"{name} has no argument named {', '.join(unknown)}. "
                     f"It takes: {', '.join(declared) or 'no arguments'}.{hint}"
@@ -122,23 +134,34 @@ server = StrictArgumentsServer(
     version=SERVER_VERSION,
     instructions=(
         "Shows one read-only view: how an interest-rate and oil-price scenario moves through a covered book "
-        "of issuers, with the Form 10-K passage behind every figure. " + HOST_MODEL_RULES
+        "of issuers, with the Form 10-K passage behind every figure. "
+        + HOST_MODEL_RULES
     ),
     log_level="WARNING",
 )
 
 
-def _call(book_id: str, rate_bps: str, oil_pct: str, book_name: str = "") -> types.CallToolResult:
+def _call(
+    book_id: str, rate_bps: str, oil_pct: str, book_name: str = ""
+) -> types.CallToolResult:
     """Build the tool result: text for the model, structured content for the view."""
     result = ripple_view.call_tool_result(book_id, rate_bps, oil_pct, book_name)
     return types.CallToolResult(
-        content=[types.TextContent(type="text", text=block["text"]) for block in result["content"]],
+        content=[
+            types.TextContent(type="text", text=block["text"])
+            for block in result["content"]
+        ],
         structured_content=result.get("structuredContent"),
         is_error=result["isError"],
     )
 
 
-@server.tool(name=ripple_view.SHOW_TOOL, title=VIEW_TITLE, annotations=READ_ONLY, meta=SHOW_META)
+@server.tool(
+    name=ripple_view.SHOW_TOOL,
+    title=VIEW_TITLE,
+    annotations=READ_ONLY,
+    meta=SHOW_META,
+)
 def show_ripple_graph(
     book_id: BookId = "",
     rate_bps: RateBps = ripple_view.DEFAULT_RATE_BPS,
@@ -222,7 +245,9 @@ def _full_suite_show_description() -> str:
     """The view tool's description with its sibling tools named, for the full-suite server."""
     text = " ".join((show_ripple_graph.__doc__ or "").split())
     if _VIEW_ONLY_LIMITS not in text:
-        raise RuntimeError("show_ripple_graph's docstring no longer holds the sentence the full suite replaces.")
+        raise RuntimeError(
+            "show_ripple_graph's docstring no longer holds the sentence the full suite replaces."
+        )
     return text.replace(_VIEW_ONLY_LIMITS, _FULL_SUITE_LIMITS)
 
 
@@ -247,7 +272,10 @@ def reported_text(payload: dict[str, Any]) -> str:
     ]
     for company in payload.get("companies", []):
         years = company.get("fiscal_years", [])
-        columns = " | ".join(f"FY{year['fiscal_year']} (ends {year['period_end']})" for year in years)
+        columns = " | ".join(
+            f"FY{year['fiscal_year']} (ends {year['period_end']})"
+            for year in years
+        )
         lines.append("")
         lines.append(
             f"{company['ticker']} ({company['name']}). Source posture: {company.get('source_posture')}; "
@@ -255,20 +283,39 @@ def reported_text(payload: dict[str, Any]) -> str:
         )
         lines.append(f"Reported line item [unit] | {columns}")
         for key, item in payload.get("line_items", {}).items():
-            values = [(year.get("reported", {}).get(key) or {}).get("value") for year in years]
+            values = [
+                (year.get("reported", {}).get(key) or {}).get("value")
+                for year in years
+            ]
             if any(value is not None for value in values):
-                cells = " | ".join("not tagged" if value is None else str(value) for value in values)
+                cells = " | ".join(
+                    "not tagged" if value is None else str(value)
+                    for value in values
+                )
                 lines.append(f"{item['label']} [{item['unit']}] | {cells}")
-        lines.append(f"Computed in Python from the rows above [unit] | {columns}")
+        lines.append(
+            f"Computed in Python from the rows above [unit] | {columns}"
+        )
         for key, metric in payload.get("computed_metrics", {}).items():
             values = [year.get("computed", {}).get(key) for year in years]
             if any(value is not None for value in values):
-                cells = " | ".join("not computed" if value is None else str(value) for value in values)
-                lines.append(f"{metric['label']} [{metric.get('unit', '')}] | {cells}")
+                cells = " | ".join(
+                    "not computed" if value is None else str(value)
+                    for value in values
+                )
+                lines.append(
+                    f"{metric['label']} [{metric.get('unit', '')}] | {cells}"
+                )
         for year in years:
             for key, reason in (year.get("not_computed") or {}).items():
-                label = payload.get("computed_metrics", {}).get(key, {}).get("label", key)
-                lines.append(f"FY{year['fiscal_year']} {label}: not computed, {reason}.")
+                label = (
+                    payload.get("computed_metrics", {})
+                    .get(key, {})
+                    .get("label", key)
+                )
+                lines.append(
+                    f"FY{year['fiscal_year']} {label}: not computed, {reason}."
+                )
     for missing in payload.get("not_available", []):
         lines.append(f"Not available: {json.dumps(missing)}")
     lines.extend(["", HOST_MODEL_RULES])
@@ -293,20 +340,31 @@ def filing_delta_text(payload: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def _json_result(payload: dict[str, Any], text: str | None = None) -> types.CallToolResult:
+def _json_result(
+    payload: dict[str, Any], text: str | None = None
+) -> types.CallToolResult:
     """Wrap a deterministic tool dictionary as an MCP CallToolResult.
 
     ``text`` is what the host's model reads; without one it is the payload as compact JSON.
     """
     return types.CallToolResult(
-        content=[types.TextContent(type="text", text=text or json.dumps(payload, separators=(",", ":")))],
+        content=[
+            types.TextContent(
+                type="text",
+                text=text or json.dumps(payload, separators=(",", ":")),
+            )
+        ],
         structured_content=payload,
         is_error=payload.get("status") == "error",
     )
 
 
 def _split_tickers(tickers_csv: str) -> list[str]:
-    return [t.strip().upper() for t in tickers_csv.replace(";", ",").split(",") if t.strip()][:6]
+    return [
+        t.strip().upper()
+        for t in tickers_csv.replace(";", ",").split(",")
+        if t.strip()
+    ][:6]
 
 
 def _build_full_suite_server() -> MCPServer:
@@ -339,9 +397,12 @@ def _build_full_suite_server() -> MCPServer:
         annotations=READ_ONLY,
         meta=SHOW_META,
     )(show_ripple_graph)
-    suite.tool(name=ripple_view.RECOMPUTE_TOOL, title="Recompute the ripple graph", annotations=READ_ONLY, meta=APP_ONLY_META)(
-        recompute_ripple_graph
-    )
+    suite.tool(
+        name=ripple_view.RECOMPUTE_TOOL,
+        title="Recompute the ripple graph",
+        annotations=READ_ONLY,
+        meta=APP_ONLY_META,
+    )(recompute_ripple_graph)
     suite.resource(
         ripple_view.APP_RESOURCE_URI,
         name="ripple_graph_view",
@@ -358,14 +419,24 @@ def _build_full_suite_server() -> MCPServer:
         meta=APP_ONLY_META,
     )
     def push_scenario_from_widget(
-        book_id: Annotated[str, Field(description="Covered book id.")] = ripple_view.DEFAULT_BOOK_ID,
-        rate_bps: Annotated[str, Field(description="Interest-rate shock in bps.")] = ripple_view.DEFAULT_RATE_BPS,
-        oil_pct: Annotated[str, Field(description="Oil/fuel shock in percent.")] = ripple_view.DEFAULT_OIL_PCT,
+        book_id: Annotated[
+            str, Field(description="Covered book id.")
+        ] = ripple_view.DEFAULT_BOOK_ID,
+        rate_bps: Annotated[
+            str, Field(description="Interest-rate shock in bps.")
+        ] = ripple_view.DEFAULT_RATE_BPS,
+        oil_pct: Annotated[
+            str, Field(description="Oil/fuel shock in percent.")
+        ] = ripple_view.DEFAULT_OIL_PCT,
     ) -> types.CallToolResult:
         """Write Scenario_Control and Portfolio_Shock_Model to the configured Google Sheet from the widget."""
         return _json_result(
             tools.write_scenario_to_sheet(
-                tools.BookShockParams(book_id=book_id, rate_bps=str(rate_bps), oil_pct=str(oil_pct))
+                tools.BookShockParams(
+                    book_id=book_id,
+                    rate_bps=str(rate_bps),
+                    oil_pct=str(oil_pct),
+                )
             )
         )
 
@@ -376,11 +447,20 @@ def _build_full_suite_server() -> MCPServer:
         meta=APP_ONLY_META,
     )
     def push_comps_from_widget(
-        tickers_csv: Annotated[str, Field(description="Comma-separated tickers (1 to 6), e.g. 'AAPL,MSFT,NVDA'.")],
+        tickers_csv: Annotated[
+            str,
+            Field(
+                description="Comma-separated tickers (1 to 6), e.g. 'AAPL,MSFT,NVDA'."
+            ),
+        ],
     ) -> types.CallToolResult:
         """Write Reported_Figures, Metrics, Comparison, and Sources to the configured Google Sheet from the widget."""
         return _json_result(
-            tools.write_reported_figures_to_sheet(tools.ReportedWorkbookParams(tickers=_split_tickers(tickers_csv)))
+            tools.write_reported_figures_to_sheet(
+                tools.ReportedWorkbookParams(
+                    tickers=_split_tickers(tickers_csv)
+                )
+            )
         )
 
     @suite.tool(
@@ -390,20 +470,39 @@ def _build_full_suite_server() -> MCPServer:
         meta=APP_ONLY_META,
     )
     def brief_selection(
-        book_id: Annotated[str, Field(description="Covered book id.")] = ripple_view.DEFAULT_BOOK_ID,
-        tickers_csv: Annotated[str, Field(description="Comma-separated tickers (1 to 4), e.g. 'MSFT' or 'SWKS,AAPL'.")] = "AAPL",
+        book_id: Annotated[
+            str, Field(description="Covered book id.")
+        ] = ripple_view.DEFAULT_BOOK_ID,
+        tickers_csv: Annotated[
+            str,
+            Field(
+                description="Comma-separated tickers (1 to 4), e.g. 'MSFT' or 'SWKS,AAPL'."
+            ),
+        ] = "AAPL",
     ) -> types.CallToolResult:
         """Return three fiscal years of reported Form 10-K figures and the period-over-period figure of the selection."""
         result = ripple_view.brief_tool_result(book_id, tickers_csv)
         return types.CallToolResult(
-            content=[types.TextContent(type="text", text=block["text"]) for block in result["content"]],
+            content=[
+                types.TextContent(type="text", text=block["text"])
+                for block in result["content"]
+            ],
             structured_content=result.get("structuredContent"),
             is_error=result["isError"],
         )
 
-    @suite.tool(name="lookup_issuer_10k_facts", title="Lookup Form 10-K XBRL & Item 7A facts", annotations=READ_ONLY)
+    @suite.tool(
+        name="lookup_issuer_10k_facts",
+        title="Lookup Form 10-K XBRL & Item 7A facts",
+        annotations=READ_ONLY,
+    )
     def lookup_issuer_10k_facts(
-        ticker: Annotated[str, Field(description="Stock ticker symbol, e.g. NVDA, AAPL, SWKS, QRVO, INTC, DAL, JPM.")],
+        ticker: Annotated[
+            str,
+            Field(
+                description="Stock ticker symbol, e.g. NVDA, AAPL, SWKS, QRVO, INTC, DAL, JPM."
+            ),
+        ],
     ) -> types.CallToolResult:
         """Return the XBRL metrics and the market-risk (Item 7A) disclosure held for one covered issuer.
 
@@ -433,9 +532,15 @@ def _build_full_suite_server() -> MCPServer:
             )
         return _json_result({"status": "ok", **fact})
 
-    @suite.tool(name="audit_book_10k_deltas", title="Audit YoY Form 10-K filing deltas", annotations=READ_ONLY)
+    @suite.tool(
+        name="audit_book_10k_deltas",
+        title="Audit YoY Form 10-K filing deltas",
+        annotations=READ_ONLY,
+    )
     def audit_book_10k_deltas(
-        book_id: Annotated[str, Field(description=_BOOK_PARAMS["book_id"].description)] = ripple_view.DEFAULT_BOOK_ID,
+        book_id: Annotated[
+            str, Field(description=_BOOK_PARAMS["book_id"].description)
+        ] = ripple_view.DEFAULT_BOOK_ID,
     ) -> types.CallToolResult:
         """Report one period-over-period change per holding of a covered book, from each issuer's latest Form 10-K.
 
@@ -446,7 +551,9 @@ def _build_full_suite_server() -> MCPServer:
         it for a rate or oil scenario (use show_ripple_graph) or for a company's reported results (use
         lookup_3yr_reported_financials). Returns an error for a book that is not covered.
         """
-        payload = tools.evaluate_book_filing_deltas(tools.FilingDeltaParams(book_id=book_id))
+        payload = tools.evaluate_book_filing_deltas(
+            tools.FilingDeltaParams(book_id=book_id)
+        )
         return _json_result(payload, filing_delta_text(payload))
 
     @suite.tool(
@@ -455,8 +562,16 @@ def _build_full_suite_server() -> MCPServer:
         annotations=READ_ONLY,
     )
     def lookup_3yr_reported_financials(
-        tickers_csv: Annotated[str, Field(description="Comma-separated tickers (1 to 6), e.g. 'SWKS,QRVO,AAPL'.")],
-        fiscal_years: Annotated[int, Field(description="Number of latest fiscal years (1, 2, or 3).")] = 3,
+        tickers_csv: Annotated[
+            str,
+            Field(
+                description="Comma-separated tickers (1 to 6), e.g. 'SWKS,QRVO,AAPL'."
+            ),
+        ],
+        fiscal_years: Annotated[
+            int,
+            Field(description="Number of latest fiscal years (1, 2, or 3)."),
+        ] = 3,
     ) -> types.CallToolResult:
         """Return the annual figures one to six companies reported on Form 10-K, read from SEC XBRL data.
 
@@ -476,11 +591,17 @@ def _build_full_suite_server() -> MCPServer:
         """
         fy = max(1, min(3, int(fiscal_years)))
         payload = tools.get_reported_financials(
-            tools.ReportedFinancialsParams(tickers=_split_tickers(tickers_csv), fiscal_years=fy)
+            tools.ReportedFinancialsParams(
+                tickers=_split_tickers(tickers_csv), fiscal_years=fy
+            )
         )
         return _json_result(payload, reported_text(payload))
 
-    @suite.tool(name="read_scenario_from_google_sheet", title="Read scenario back from Google Sheet", annotations=READ_ONLY)
+    @suite.tool(
+        name="read_scenario_from_google_sheet",
+        title="Read scenario back from Google Sheet",
+        annotations=READ_ONLY,
+    )
     def read_scenario_from_google_sheet() -> types.CallToolResult:
         """Read the scenario the user set in the configured Google Sheet and check the Sheet against the filing data.
 
@@ -494,13 +615,25 @@ def _build_full_suite_server() -> MCPServer:
         Returns an error when no Sheet is configured, when the model was never written to it, when a
         scenario cell is not a number, or when the Sheet cannot be read.
         """
-        return _json_result(tools.read_scenario_from_sheet(tools.SheetReadParams()))
+        return _json_result(
+            tools.read_scenario_from_sheet(tools.SheetReadParams())
+        )
 
-    @suite.tool(name="sync_scenario_to_google_sheet", title="Write formula shock model to Google Sheet", annotations=sheet_write)
+    @suite.tool(
+        name="sync_scenario_to_google_sheet",
+        title="Write formula shock model to Google Sheet",
+        annotations=sheet_write,
+    )
     def sync_scenario_to_google_sheet(
-        book_id: Annotated[str, Field(description=_BOOK_PARAMS["book_id"].description)] = ripple_view.DEFAULT_BOOK_ID,
-        rate_bps: Annotated[str, Field(description=_BOOK_PARAMS["rate_bps"].description)] = ripple_view.DEFAULT_RATE_BPS,
-        oil_pct: Annotated[str, Field(description=_BOOK_PARAMS["oil_pct"].description)] = ripple_view.DEFAULT_OIL_PCT,
+        book_id: Annotated[
+            str, Field(description=_BOOK_PARAMS["book_id"].description)
+        ] = ripple_view.DEFAULT_BOOK_ID,
+        rate_bps: Annotated[
+            str, Field(description=_BOOK_PARAMS["rate_bps"].description)
+        ] = ripple_view.DEFAULT_RATE_BPS,
+        oil_pct: Annotated[
+            str, Field(description=_BOOK_PARAMS["oil_pct"].description)
+        ] = ripple_view.DEFAULT_OIL_PCT,
     ) -> types.CallToolResult:
         """Write the live-formula rate and oil model of a covered book into the configured Google Sheet.
 
@@ -517,13 +650,26 @@ def _build_full_suite_server() -> MCPServer:
         """
         return _json_result(
             tools.write_scenario_to_sheet(
-                tools.BookShockParams(book_id=book_id, rate_bps=str(rate_bps), oil_pct=str(oil_pct))
+                tools.BookShockParams(
+                    book_id=book_id,
+                    rate_bps=str(rate_bps),
+                    oil_pct=str(oil_pct),
+                )
             )
         )
 
-    @suite.tool(name="sync_comps_to_google_sheet", title="Write 3-year peer comps tabs to Google Sheet", annotations=sheet_write)
+    @suite.tool(
+        name="sync_comps_to_google_sheet",
+        title="Write 3-year peer comps tabs to Google Sheet",
+        annotations=sheet_write,
+    )
     def sync_comps_to_google_sheet(
-        tickers_csv: Annotated[str, Field(description="Comma-separated tickers (1 to 6), e.g. 'AAPL,MSFT,NVDA'.")] = "AAPL,MSFT,NVDA",
+        tickers_csv: Annotated[
+            str,
+            Field(
+                description="Comma-separated tickers (1 to 6), e.g. 'AAPL,MSFT,NVDA'."
+            ),
+        ] = "AAPL,MSFT,NVDA",
     ) -> types.CallToolResult:
         """Write the reported annual figures of one to six companies into the configured Google Sheet.
 
@@ -540,7 +686,11 @@ def _build_full_suite_server() -> MCPServer:
         could be returned.
         """
         return _json_result(
-            tools.write_reported_figures_to_sheet(tools.ReportedWorkbookParams(tickers=_split_tickers(tickers_csv)))
+            tools.write_reported_figures_to_sheet(
+                tools.ReportedWorkbookParams(
+                    tickers=_split_tickers(tickers_csv)
+                )
+            )
         )
 
     return suite
@@ -556,8 +706,10 @@ def build_streamable_http_app(*, full_suite: bool = False) -> Any:
         streamable_http_path="/mcp",
         stateless_http=True,
         json_response=True,
-        host="0.0.0.0",
-        transport_security=TransportSecuritySettings(enable_dns_rebinding_protection=False),
+        host="0.0.0.0",  # noqa: S104 - container HTTP binding for Cloud Run
+        transport_security=TransportSecuritySettings(
+            enable_dns_rebinding_protection=False
+        ),
     )
 
     async def asgi_app(scope: dict[str, Any], receive: Any, send: Any) -> None:
@@ -571,7 +723,9 @@ def build_streamable_http_app(*, full_suite: bool = False) -> Any:
                         "mcp_endpoint": "/mcp",
                         "resource_uri": ripple_view.APP_RESOURCE_URI,
                         "full_suite": full_suite,
-                        "sheet_configured": bool(os.environ.get("FSI_SHEET_ID")),
+                        "sheet_configured": bool(
+                            os.environ.get("FSI_SHEET_ID")
+                        ),
                     }
                 )
                 await resp(scope, receive, send)
@@ -580,14 +734,20 @@ def build_streamable_http_app(*, full_suite: bool = False) -> Any:
                 headers: list[tuple[bytes, bytes]] = []
                 saw_accept = False
                 for key, val in scope.get("headers", []):
+                    header_val = val
                     if key.lower() == b"accept":
                         saw_accept = True
                         decoded = val.decode("latin-1")
-                        if "application/json" not in decoded or "text/event-stream" not in decoded:
-                            val = b"application/json, text/event-stream"
-                    headers.append((key, val))
+                        if (
+                            "application/json" not in decoded
+                            or "text/event-stream" not in decoded
+                        ):
+                            header_val = b"application/json, text/event-stream"
+                    headers.append((key, header_val))
                 if not saw_accept:
-                    headers.append((b"accept", b"application/json, text/event-stream"))
+                    headers.append(
+                        (b"accept", b"application/json, text/event-stream")
+                    )
                 scope = dict(scope, headers=headers)
         await inner(scope, receive, send)
 
@@ -596,10 +756,16 @@ def build_streamable_http_app(*, full_suite: bool = False) -> Any:
 
 def main(argv: list[str] | None = None) -> None:
     """Serve over stdio (default) or Streamable HTTP (``--transport streamable-http``)."""
-    parser = argparse.ArgumentParser(description="FSI Capital Markets 10-K Ripple Graph MCP App server.")
-    parser.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio")
+    parser = argparse.ArgumentParser(
+        description="FSI Capital Markets 10-K Ripple Graph MCP App server."
+    )
+    parser.add_argument(
+        "--transport", choices=("stdio", "streamable-http"), default="stdio"
+    )
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=int(os.environ.get("PORT", "8080")))
+    parser.add_argument(
+        "--port", type=int, default=int(os.environ.get("PORT", "8080"))
+    )
     parser.add_argument(
         "--full-suite",
         action="store_true",

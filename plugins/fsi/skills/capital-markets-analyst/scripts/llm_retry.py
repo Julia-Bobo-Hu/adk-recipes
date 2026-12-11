@@ -43,7 +43,11 @@ _MAX_CAUSE_DEPTH = 8
 _TRANSIENT_HTTP_CODES = frozenset({429, 500, 502, 503, 504})
 _PERMANENT_STATUS_RE = re.compile(r"\b(400|401|403|404)\b")
 _TRANSIENT_STATUS_RE = re.compile(r"\b(429|500|502|503|504)\b")
-_PERMANENT_MESSAGE_TOKENS = ("permission denied", "invalid_argument", "unauthenticated")
+_PERMANENT_MESSAGE_TOKENS = (
+    "permission denied",
+    "invalid_argument",
+    "unauthenticated",
+)
 _TRANSIENT_CASE_SENSITIVE_TOKENS = (
     "RESOURCE_EXHAUSTED",
     "DEADLINE_EXCEEDED",
@@ -76,13 +80,17 @@ class RetryStats:
     retries: int = 0
 
 
-_ACTIVE_RETRY_STATS: contextvars.ContextVar[RetryStats | None] = contextvars.ContextVar(
-    "fsi_active_retry_stats",
-    default=None,
+_ACTIVE_RETRY_STATS: contextvars.ContextVar[RetryStats | None] = (
+    contextvars.ContextVar(
+        "fsi_active_retry_stats",
+        default=None,
+    )
 )
 
 
-def _optional_exception_classes(module_name: str, attr_names: tuple[str, ...]) -> list[type[BaseException]]:
+def _optional_exception_classes(
+    module_name: str, attr_names: tuple[str, ...]
+) -> list[type[BaseException]]:
     """Load optional exception classes without failing when a library is absent."""
     try:
         module = __import__(module_name, fromlist=list(attr_names))
@@ -108,13 +116,24 @@ def _transient_transport_types() -> tuple[type[BaseException], ...]:
         types_list.extend(
             _optional_exception_classes(
                 "httpx",
-                ("RemoteProtocolError", "ReadError", "ConnectError", "TimeoutException"),
+                (
+                    "RemoteProtocolError",
+                    "ReadError",
+                    "ConnectError",
+                    "TimeoutException",
+                ),
             )
         )
         types_list.extend(
             _optional_exception_classes(
                 "httpcore",
-                ("ReadError", "RemoteProtocolError", "ProtocolError", "ReadTimeout", "ConnectError"),
+                (
+                    "ReadError",
+                    "RemoteProtocolError",
+                    "ProtocolError",
+                    "ReadTimeout",
+                    "ConnectError",
+                ),
             )
         )
         types_list.extend(
@@ -130,15 +149,28 @@ def _transient_transport_types() -> tuple[type[BaseException], ...]:
 def _timeout_exception_types() -> tuple[type[BaseException], ...]:
     global _timeout_types_cache
     if _timeout_types_cache is None:
-        types_list: list[type[BaseException]] = [TimeoutError, asyncio.TimeoutError]
-        types_list.extend(_optional_exception_classes("httpx", ("TimeoutException",)))
-        types_list.extend(_optional_exception_classes("httpcore", ("ReadTimeout",)))
-        types_list.extend(_optional_exception_classes("google.auth.exceptions", ("TimeoutError",)))
+        types_list: list[type[BaseException]] = [
+            TimeoutError,
+            asyncio.TimeoutError,
+        ]
+        types_list.extend(
+            _optional_exception_classes("httpx", ("TimeoutException",))
+        )
+        types_list.extend(
+            _optional_exception_classes("httpcore", ("ReadTimeout",))
+        )
+        types_list.extend(
+            _optional_exception_classes(
+                "google.auth.exceptions", ("TimeoutError",)
+            )
+        )
         _timeout_types_cache = tuple(dict.fromkeys(types_list))
     return _timeout_types_cache
 
 
-def _iter_exception_chain(exc: BaseException, *, max_depth: int = _MAX_CAUSE_DEPTH) -> list[BaseException]:
+def _iter_exception_chain(
+    exc: BaseException, *, max_depth: int = _MAX_CAUSE_DEPTH
+) -> list[BaseException]:
     """Traverse ``__cause__`` and ``__context__`` breadth-first with depth and cycle guards."""
     nodes: list[BaseException] = []
     seen: set[int] = set()
@@ -168,7 +200,11 @@ def _extract_http_status(node: BaseException) -> int | None:
     if response is not None:
         candidates.append(getattr(response, "status_code", None))
     for value in candidates:
-        if isinstance(value, int) and not isinstance(value, bool) and 100 <= value <= 599:
+        if (
+            isinstance(value, int)
+            and not isinstance(value, bool)
+            and 100 <= value <= 599
+        ):
             return value
     return None
 
@@ -201,10 +237,14 @@ def is_transient_llm_error(exc: BaseException) -> bool:
     messages = [str(node) for node in chain]
     for msg in messages:
         lower = msg.lower()
-        if _PERMANENT_STATUS_RE.search(msg) or any(token in lower for token in _PERMANENT_MESSAGE_TOKENS):
+        if _PERMANENT_STATUS_RE.search(msg) or any(
+            token in lower for token in _PERMANENT_MESSAGE_TOKENS
+        ):
             return False
     for msg in messages:
-        if any(token in msg for token in _TRANSIENT_CASE_SENSITIVE_TOKENS) or _TRANSIENT_STATUS_RE.search(msg):
+        if any(
+            token in msg for token in _TRANSIENT_CASE_SENSITIVE_TOKENS
+        ) or _TRANSIENT_STATUS_RE.search(msg):
             return True
     return False
 
@@ -247,7 +287,9 @@ def _stderr_logger() -> logging.Logger:
     logger.propagate = False
     handler: logging.StreamHandler[Any] | None = None
     for existing in logger.handlers:
-        if getattr(existing, "_fsi_stderr_handler", False) and isinstance(existing, logging.StreamHandler):
+        if getattr(existing, "_fsi_stderr_handler", False) and isinstance(
+            existing, logging.StreamHandler
+        ):
             handler = existing
             break
     if handler is None:
@@ -276,7 +318,9 @@ def log_event(event: str, *, level: str = "INFO", **fields: Any) -> None:
         "event": event,
         **fields,
     }
-    line = json.dumps(payload, ensure_ascii=False, default=str, separators=(",", ":"))
+    line = json.dumps(
+        payload, ensure_ascii=False, default=str, separators=(",", ":")
+    )
     logger.log(record_level, line)
 
 
@@ -327,7 +371,9 @@ def call_with_retry(
             is_timeout = is_timeout_error(exc)
             if is_timeout:
                 timeout_attempts += 1
-            if attempt >= attempts_limit or (is_timeout and timeout_attempts >= timeout_limit):
+            if attempt >= attempts_limit or (
+                is_timeout and timeout_attempts >= timeout_limit
+            ):
                 raise
             sleep_s = _compute_jitter_sleep(
                 attempt,
@@ -367,13 +413,21 @@ def _get_retrying_gemini_class() -> type[Any]:
     class RetryingGemini(Gemini):
         """ADK ``Gemini`` wrapper with bounded single-call retry and per-attempt HTTP timeout."""
 
-        _attempt_timeout_s: float = PrivateAttr(default=DEFAULT_ATTEMPT_TIMEOUT_S)
+        _attempt_timeout_s: float = PrivateAttr(
+            default=DEFAULT_ATTEMPT_TIMEOUT_S
+        )
         _max_attempts: int = PrivateAttr(default=DEFAULT_MAX_ATTEMPTS)
-        _max_timeout_attempts: int = PrivateAttr(default=DEFAULT_MAX_TIMEOUT_ATTEMPTS)
+        _max_timeout_attempts: int = PrivateAttr(
+            default=DEFAULT_MAX_TIMEOUT_ATTEMPTS
+        )
         _base_sleep_s: float = PrivateAttr(default=DEFAULT_BASE_SLEEP_S)
         _cap_sleep_s: float = PrivateAttr(default=DEFAULT_CAP_SLEEP_S)
-        _max_total_sleep_s: float = PrivateAttr(default=DEFAULT_MAX_TOTAL_SLEEP_S)
-        _sleep_fn: Callable[[float], Awaitable[Any]] | None = PrivateAttr(default=None)
+        _max_total_sleep_s: float = PrivateAttr(
+            default=DEFAULT_MAX_TOTAL_SLEEP_S
+        )
+        _sleep_fn: Callable[[float], Awaitable[Any]] | None = PrivateAttr(
+            default=None
+        )
 
         async def generate_content_async(
             self,
@@ -382,7 +436,9 @@ def _get_retrying_gemini_class() -> type[Any]:
         ) -> AsyncGenerator[Any, None]:
             orig_contents = list(llm_request.contents or [])
             orig_config = llm_request.config
-            sleeper = self._sleep_fn if self._sleep_fn is not None else asyncio.sleep
+            sleeper = (
+                self._sleep_fn if self._sleep_fn is not None else asyncio.sleep
+            )
             attempts_limit = max(1, int(self._max_attempts))
             timeout_limit = max(1, int(self._max_timeout_attempts))
             timeout_attempts = 0
@@ -390,7 +446,11 @@ def _get_retrying_gemini_class() -> type[Any]:
 
             for attempt in range(1, attempts_limit + 1):
                 llm_request.contents = list(orig_contents)
-                config = orig_config.model_copy(deep=False) if orig_config is not None else types.GenerateContentConfig()
+                config = (
+                    orig_config.model_copy(deep=False)
+                    if orig_config is not None
+                    else types.GenerateContentConfig()
+                )
                 base_http = config.http_options or types.HttpOptions()
                 http_update: dict[str, Any] = {
                     "timeout": int(self._attempt_timeout_s * 1000),
@@ -403,7 +463,9 @@ def _get_retrying_gemini_class() -> type[Any]:
 
                 yielded_any = False
                 try:
-                    async for response in super().generate_content_async(llm_request, stream=stream):
+                    async for response in super().generate_content_async(
+                        llm_request, stream=stream
+                    ):
                         yielded_any = True
                         yield response
                     return
@@ -413,7 +475,9 @@ def _get_retrying_gemini_class() -> type[Any]:
                     is_timeout = is_timeout_error(exc)
                     if is_timeout:
                         timeout_attempts += 1
-                    if attempt >= attempts_limit or (is_timeout and timeout_attempts >= timeout_limit):
+                    if attempt >= attempts_limit or (
+                        is_timeout and timeout_attempts >= timeout_limit
+                    ):
                         raise
                     sleep_s = _compute_jitter_sleep(
                         attempt,
