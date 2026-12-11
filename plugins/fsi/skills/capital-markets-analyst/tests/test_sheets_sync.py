@@ -532,3 +532,38 @@ def test_the_sheet_holds_the_stated_direction_and_the_further_stated_moves(fake_
     sheets_sync.write_scenario(fake_sheet, "megacap_tech", "-50", "0")
     assert all(len(cells) <= model_exporter.FIXED_MODEL_COLUMNS for cells in fake_sheet.tabs[MODEL])
     assert sheets_sync.read_scenario(fake_sheet)["reconciliation"]["rows_matching"] == 5
+
+
+def test_scrubbed_eval_env_removes_sheet_vars_without_mutating_parent_environ(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    import os
+    from scripts import eval_runner, server
+
+    monkeypatch.setenv(sheets_sync.SHEET_ID_ENV, "parent-sheet-id")
+    monkeypatch.setenv(sheets_sync.SERVICE_ACCOUNT_ENV, "parent-sa@proj.iam.gserviceaccount.com")
+    monkeypatch.setenv("FSI_SEC_LIVE_LOOKUP", "true")
+    monkeypatch.setenv("FSI_MARKET_LIVE_LOOKUP", "true")
+
+    scrubbed = server._scrubbed_eval_env(tmp_path)
+    assert sheets_sync.SHEET_ID_ENV not in scrubbed
+    assert sheets_sync.SERVICE_ACCOUNT_ENV not in scrubbed
+    assert scrubbed["FSI_SEC_LIVE_LOOKUP"] == "false"
+    assert scrubbed["FSI_MARKET_LIVE_LOOKUP"] == "false"
+    assert scrubbed["FSI_OUTPUT_DIR"] == str(tmp_path)
+    assert scrubbed["FSI_COMPANY_STORE_DIR"] == str(tmp_path)
+    assert scrubbed["FSI_FILING_STORE_DIR"] == str(tmp_path)
+    assert scrubbed["FSI_LTM_STORE_DIR"] == str(tmp_path)
+    assert scrubbed["FSI_MARKET_STORE_DIR"] == str(tmp_path)
+
+    # Parent os.environ is completely untouched.
+    assert os.environ[sheets_sync.SHEET_ID_ENV] == "parent-sheet-id"
+    assert os.environ[sheets_sync.SERVICE_ACCOUNT_ENV] == "parent-sa@proj.iam.gserviceaccount.com"
+    assert os.environ["FSI_SEC_LIVE_LOOKUP"] == "true"
+
+    # bundled_data_only also strips FSI_SHEETS_SERVICE_ACCOUNT and restores it afterward.
+    with eval_runner.bundled_data_only():
+        assert sheets_sync.SHEET_ID_ENV not in os.environ
+        assert sheets_sync.SERVICE_ACCOUNT_ENV not in os.environ
+    assert os.environ[sheets_sync.SHEET_ID_ENV] == "parent-sheet-id"
+    assert os.environ[sheets_sync.SERVICE_ACCOUNT_ENV] == "parent-sa@proj.iam.gserviceaccount.com"

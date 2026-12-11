@@ -83,6 +83,8 @@ if [[ -n "${GEMINI_MODEL:-}" ]]; then ENV_VARS+=",GEMINI_MODEL=${GEMINI_MODEL}";
 if [[ -n "${FSI_JUDGE_MODEL:-}" ]]; then ENV_VARS+=",FSI_JUDGE_MODEL=${FSI_JUDGE_MODEL}"; fi
 if [[ -n "${FSI_REVIEWER_MODEL:-}" ]]; then ENV_VARS+=",FSI_REVIEWER_MODEL=${FSI_REVIEWER_MODEL}"; fi
 if [[ -n "${FSI_SHEET_ID:-}" ]]; then ENV_VARS+=",FSI_SHEET_ID=${FSI_SHEET_ID}"; fi
+if [[ -n "${FSI_RULE1_NUDGE:-}" ]]; then ENV_VARS+=",FSI_RULE1_NUDGE=${FSI_RULE1_NUDGE}"; fi
+if [[ -n "${FSI_LOG_LEVEL:-}" ]]; then ENV_VARS+=",FSI_LOG_LEVEL=${FSI_LOG_LEVEL}"; fi
 
 # --timeout 900: one live evaluation is a single request of about five and a half minutes.
 # --max-instances 1: the evaluation result and the sign-off log are per instance.
@@ -94,8 +96,9 @@ DEPLOY_ARGS=(
   --service-account="${RUNTIME_SA}"
   --min-instances="${MIN_INSTANCES}"
   --max-instances=1
+  --concurrency=8
   --cpu=1
-  --memory=1Gi
+  --memory=2Gi
   --timeout=900
   --set-env-vars="${ENV_VARS}"
   --quiet

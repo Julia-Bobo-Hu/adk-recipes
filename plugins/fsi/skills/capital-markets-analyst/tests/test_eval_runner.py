@@ -972,7 +972,7 @@ def test_async_eval_start_and_status(monkeypatch: pytest.MonkeyPatch, tmp_path: 
     assert started["job_id"].startswith("eval-")
     assert started["total_cases"] >= 27
 
-    for _ in range(50):
+    for _ in range(300):
         status = server.handle_eval_status()
         if not status["running"]:
             break
@@ -1263,4 +1263,242 @@ def test_rule1_telemetry_and_guarded_nudge_follow_up_turn(monkeypatch: pytest.Mo
     assert fo_trace["rule1_nudged"] is True
     assert fo_trace["final_text"] == "Turn 1 answer with 254.45%."
     assert fo_trace["rule1_prose_math_flags"] == ["254.45%"]
+
+
+def test_zero_adk_server_startup_and_agent_config_sha256_invalidation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """server.py and compute_agent_config_sha256 never import google-adk, and changing INSTRUCTION invalidates live cache."""
+    import subprocess
+    import sys
+
+    skill_root = Path(__file__).resolve().parent.parent
+    probe = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            (
+                "import sys; "
+                "from scripts import server, eval_runner; "
+                "h = eval_runner.compute_agent_config_sha256(); "
+                "assert len(h) == 64; "
+                "adk = [m for m in sys.modules if m == 'google.adk' or m.startswith('google.adk.')]; "
+                "assert not adk, f'Unexpected ADK import: {adk}'"
+            ),
+        ],
+        cwd=str(skill_root),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert probe.returncode == 0, probe.stderr
+
+    dataset = fsi_engine.load_sample_book()
+    base_hash = eval_runner.compute_agent_config_sha256()
+    live_report = eval_runner.run_eval(mode=eval_runner.MODE_OFFLINE)
+    live_report["mode"] = eval_runner.MODE_LIVE
+    live_report["agent_model"] = "scripted"
+    live_report["agent_config_sha256"] = eval_runner.compute_agent_config_sha256(model="scripted")
+    eval_runner.save_report(live_report, tmp_path)
+
+    # Raw read (dataset=None) returns saved report; sign-off read (dataset!=None) requires matching config hash.
+    assert eval_runner.load_latest(eval_runner.MODE_LIVE, tmp_path) is not None
+    assert eval_runner.load_latest(eval_runner.MODE_LIVE, tmp_path, dataset=dataset) is None
+    assert (
+        eval_runner.load_latest(
+            eval_runner.MODE_LIVE,
+            tmp_path,
+            dataset=dataset,
+            expected_agent_config_sha256=eval_runner.compute_agent_config_sha256(model="scripted"),
+        )
+        is not None
+    )
+
+    # Matching default-model report is accepted, then invalidated immediately if tools.INSTRUCTION changes.
+    live_report["agent_model"] = tools.resolve_default_model()
+    live_report["agent_config_sha256"] = base_hash
+    eval_runner.save_report(live_report, tmp_path)
+    assert eval_runner.load_latest(eval_runner.MODE_LIVE, tmp_path, dataset=dataset) is not None
+    # Atomic save leaves no temporary files behind.
+    assert not list(tmp_path.glob("*.tmp"))
+
+    monkeypatch.setattr(tools, "INSTRUCTION", tools.INSTRUCTION + "\n# mutated")
+    assert eval_runner.compute_agent_config_sha256() != base_hash
+    assert eval_runner.load_latest(eval_runner.MODE_LIVE, tmp_path, dataset=dataset) is None
+
+
+def test_subprocess_eval_isolation_output_dir_and_cold_start_coalescing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Subprocess eval writes via --out-file without mutating parent env, FSI_OUTPUT_DIR isolates .xlsx exports, and latest_eval coalesces."""
+    import threading
+
+    # FSI_OUTPUT_DIR directs workbook exports into the temp dir.
+    export_dir = tmp_path / "exports"
+    monkeypatch.setenv(tools.OUTPUT_DIR_ENV, str(export_dir))
+    exported = tools.call_tool("export_formula_workbook", {"book_id": "megacap_tech", "rate_bps": "25", "oil_pct": "0"})
+    assert exported["status"] == "ok" and Path(exported["path"]).parent == export_dir
+
+    # Subprocess eval succeeds and leaves parent env untouched, accepting blocked exit code 1 too.
+    monkeypatch.setenv("FSI_SEC_LIVE_LOOKUP", "true")
+    monkeypatch.setenv("FSI_SHEET_ID", "sheet-should-stay-in-parent")
+    monkeypatch.setenv("FSI_SHEETS_SERVICE_ACCOUNT", "sa@example.iam.gserviceaccount.com")
+    report = server._run_eval_subprocess(eval_runner.MODE_OFFLINE, None, None)
+    assert report["verdict"] == DETERMINISTIC_ONLY
+    assert report["agent_config_sha256"] == eval_runner.compute_agent_config_sha256()
+    assert eval_runner.os.environ["FSI_SEC_LIVE_LOOKUP"] == "true"
+    assert eval_runner.os.environ["FSI_SHEET_ID"] == "sheet-should-stay-in-parent"
+    assert eval_runner.os.environ["FSI_SHEETS_SERVICE_ACCOUNT"] == "sa@example.iam.gserviceaccount.com"
+
+    # Non-zero valid eval exit codes {1 (blocked), 2 (incomplete)} still return the parsed report + progress events.
+    stub_runner = tmp_path / "stub_eval_runner.py"
+    stub_runner.write_text(
+        (
+            "import json, sys\n"
+            "from pathlib import Path\n"
+            "out = Path(sys.argv[sys.argv.index('--out-file') + 1])\n"
+            "rc = int(sys.argv[-1].split('=')[-1])\n"
+            "verdict = 'blocked' if rc == 1 else 'incomplete'\n"
+            "print(json.dumps({'event': 'eval_progress', 'completed_cases': 1, 'total_cases': 2, 'phase': 'grading'}), file=sys.stderr, flush=True)\n"
+            "print(json.dumps({'event': 'eval_case_trace', 'case_id': 'ignored'}), file=sys.stderr, flush=True)\n"
+            "out.write_text(json.dumps({'run_id': f'stub-{rc}', 'mode': 'offline', 'verdict': verdict}), encoding='utf-8')\n"
+            "raise SystemExit(rc)\n"
+        ),
+        encoding="utf-8",
+    )
+    with monkeypatch.context() as mp:
+        mp.setattr(server, "EVAL_RUNNER_SCRIPT", stub_runner)
+        progress_seen: list[tuple[int, int, str]] = []
+        blocked = server._run_eval_subprocess(
+            eval_runner.MODE_OFFLINE, {"rc": 1}, lambda c, t, p: progress_seen.append((c, t, p))
+        )
+        assert blocked["verdict"] == BLOCKED
+        assert progress_seen == [(1, 2, "grading")]
+        incomplete = server._run_eval_subprocess(eval_runner.MODE_OFFLINE, {"rc": 2}, None)
+        assert incomplete["verdict"] == INCOMPLETE
+
+    # Cold-start latest_eval() coalesces concurrent callers onto one executor call.
+    calls = 0
+    release = threading.Event()
+    entered = threading.Event()
+
+    def _gated_exec(mode: str, gates: Any, on_progress: Any) -> dict[str, Any]:
+        nonlocal calls
+        calls += 1
+        entered.set()
+        release.wait(timeout=5.0)
+        return {"run_id": "coalesced-1", "mode": mode, "verdict": DETERMINISTIC_ONLY}
+
+    monkeypatch.setattr(server, "_LATEST_EVAL", None)
+    monkeypatch.setattr(server, "_COLD_START_EVENT", None)
+    monkeypatch.setattr(server, "_EVAL_EXECUTOR", _gated_exec)
+
+    results: list[dict[str, Any]] = []
+    threads = [threading.Thread(target=lambda: results.append(server.latest_eval())) for _ in range(4)]
+    for t in threads:
+        t.start()
+    assert entered.wait(timeout=2.0)
+    release.set()
+    for t in threads:
+        t.join(timeout=5.0)
+    assert calls == 1 and len(results) == 4 and all(r["run_id"] == "coalesced-1" for r in results)
+
+
+def test_server_unified_eval_409_lock_release_healthz_and_413(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Server enforces 409 across sync/async eval overlap, releases state on failure, serves /healthz, and caps POST body at 1 MiB."""
+    import http.client
+    import threading
+    from http.server import ThreadingHTTPServer
+
+    monkeypatch.setattr(eval_runner, "RUNS_DIR", tmp_path)
+    started = threading.Event()
+    release = threading.Event()
+
+    def _slow_exec(mode: str, gates: Any, on_progress: Any) -> dict[str, Any]:
+        started.set()
+        release.wait(timeout=5.0)
+        return {"run_id": "sync-overlap-1", "mode": mode, "verdict": DETERMINISTIC_ONLY}
+
+    monkeypatch.setattr(server, "_EVAL_EXECUTOR", _slow_exec)
+
+    httpd = ThreadingHTTPServer(("127.0.0.1", 0), server.WorkstationRequestHandler)
+    port = httpd.server_address[1]
+    srv_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    srv_thread.start()
+    try:
+        # 1. GET /healthz returns 200 {"status": "ok"}.
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.request("GET", "/healthz")
+        resp = conn.getresponse()
+        assert resp.status == 200 and json.loads(resp.read()) == {"status": "ok"}
+        conn.close()
+
+        # 2. POST body > 1 MiB returns HTTP 413 immediately on Content-Length check.
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        conn.putrequest("POST", "/api/analyze")
+        conn.putheader("Content-Type", "application/json")
+        conn.putheader("Content-Length", str(server.MAX_REQUEST_BODY_BYTES + 16))
+        conn.endheaders()
+        resp = conn.getresponse()
+        assert resp.status == 413
+        conn.close()
+
+        # 3. Async start followed by sync /api/eval and another /api/eval/start both receive HTTP 409 with "error" and "job_id".
+        first = server.handle_eval_start({"mode": "offline"})
+        assert started.wait(timeout=2.0)
+
+        for path in ("/api/eval", "/api/eval/start"):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            conn.request("POST", path, body=b'{"mode":"offline"}', headers={"Content-Type": "application/json"})
+            resp = conn.getresponse()
+            body = json.loads(resp.read())
+            assert resp.status == 409, (path, resp.status, body)
+            assert body["error_code"] == "eval_in_progress"
+            assert body["job_id"] == first["job_id"]
+            assert first["job_id"] in body["error"]
+            conn.close()
+
+        release.set()
+        for _ in range(100):
+            if not server.handle_eval_status()["running"]:
+                break
+            import time as _t
+
+            _t.sleep(0.02)
+        assert not server.handle_eval_status()["running"]
+
+        # 4. Failing executor releases lock and allows next run to succeed.
+        def _boom(mode: str, gates: Any, on_progress: Any) -> dict[str, Any]:
+            raise RuntimeError("synthetic failure")
+
+        monkeypatch.setattr(server, "_EVAL_EXECUTOR", _boom)
+        with pytest.raises(RuntimeError, match="synthetic failure"):
+            server.handle_eval_request({"mode": "offline"})
+        assert not server.handle_eval_status()["running"]
+
+        monkeypatch.setattr(
+            server,
+            "_EVAL_EXECUTOR",
+            lambda mode, gates, on_progress: {"run_id": "after-boom", "mode": mode, "verdict": DETERMINISTIC_ONLY},
+        )
+        ok = server.handle_eval_request({"mode": "offline"})
+        assert ok["run_id"] == "after-boom"
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        srv_thread.join(timeout=5.0)
+
+
+def test_cloudrun_templates_and_mcp_concurrency_sizing() -> None:
+    skill_root = Path(__file__).resolve().parent.parent
+    ws_deploy = (skill_root / "assets" / "export-template" / "deploy_cloudrun.sh").read_text(encoding="utf-8")
+    mcp_deploy = (skill_root / "assets" / "export-template" / "deploy_mcp_cloudrun.sh").read_text(encoding="utf-8")
+    mcp_src = (skill_root / "scripts" / "mcp_server.py").read_text(encoding="utf-8")
+    assert "--memory=2Gi" in ws_deploy and "--concurrency=8" in ws_deploy
+    assert "FSI_RULE1_NUDGE" in ws_deploy and "FSI_LOG_LEVEL" in ws_deploy
+    assert "--memory=2Gi" in mcp_deploy and "--concurrency=12" in mcp_deploy
+    assert "FSI_LOG_LEVEL" in mcp_deploy
+    assert "limit_concurrency=16" in mcp_src
 

@@ -28,6 +28,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
+import hashlib
 import json
 import math
 import os
@@ -855,17 +856,51 @@ _JUDGE_SCHEMA = {
 }
 
 
+def _resolve_judge_model(model: str | None = None) -> str:
+    """Resolve the rubric judge model ID from ``FSI_JUDGE_MODEL`` or ``GEMINI_MODEL`` without importing ADK."""
+    return (
+        (model or "").strip()
+        or os.environ.get("FSI_JUDGE_MODEL", "").strip()
+        or tools.resolve_default_model()
+    )
+
+
+def _resolve_reviewer_model(model: str | None = None) -> str:
+    """Resolve the second-model reviewer ID from ``FSI_REVIEWER_MODEL`` without importing ADK."""
+    return (
+        (model or "").strip()
+        or os.environ.get(answer_review.REVIEWER_MODEL_ENV, "").strip()
+        or answer_review.DEFAULT_REVIEWER_MODEL
+    )
+
+
+def compute_agent_config_sha256(
+    *,
+    model: str | None = None,
+    reviewer_model: str | None = None,
+    judge_model: str | None = None,
+) -> str:
+    """Compute a deterministic zero-ADK fingerprint over agent config, prompts, tools, models, EVAL.yaml, and reported bundle."""
+    payload = {
+        "instruction": tools.INSTRUCTION,
+        "tool_definitions": tools.tool_definitions(),
+        "review_system": answer_review.REVIEW_SYSTEM,
+        "judge_system": _JUDGE_SYSTEM,
+        "agent_model": tools.resolve_default_model(model),
+        "reviewer_model": _resolve_reviewer_model(reviewer_model),
+        "judge_model": _resolve_judge_model(judge_model),
+        "eval_yaml_sha256": hashlib.sha256(EVAL_YAML_PATH.read_bytes()).hexdigest(),
+        "reported_financials_sha256": reported_financials.bundle_summary()["dataset_sha256"],
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
 class GeminiRubricJudge:
     """Rubric judge: one structured-output Gemini call per case through ``google-genai`` on Vertex AI."""
 
     def __init__(self, model: str | None = None, client: Any | None = None) -> None:
-        from scripts import agent as agent_module
-
-        self.model_name = (
-            model
-            or os.environ.get("FSI_JUDGE_MODEL")
-            or os.environ.get("GEMINI_MODEL", agent_module.DEFAULT_GEMINI_MODEL)
-        )
+        self.model_name = _resolve_judge_model(model)
         self._client = client
         self.last_retry_count = 0
         self.total_retries = 0
@@ -1101,6 +1136,7 @@ def bundled_data_only() -> Iterator[None]:
         market_data.MARKET_LIVE_LOOKUP_ENV,
         market_data.MARKET_STORE_ENV,
         sheets_sync.SHEET_ID_ENV,
+        sheets_sync.SERVICE_ACCOUNT_ENV,
     )
     saved = {name: os.environ.get(name) for name in names}
     with tempfile.TemporaryDirectory() as empty_store:
@@ -1111,6 +1147,7 @@ def bundled_data_only() -> Iterator[None]:
         os.environ[market_data.MARKET_LIVE_LOOKUP_ENV] = "false"
         os.environ[market_data.MARKET_STORE_ENV] = empty_store
         os.environ.pop(sheets_sync.SHEET_ID_ENV, None)
+        os.environ.pop(sheets_sync.SERVICE_ACCOUNT_ENV, None)
         try:
             yield
         finally:
@@ -1292,6 +1329,11 @@ def _run_eval(
 
     gate_results = evaluate_gates(all_checks, thresholds)
     verdict = decide_verdict(mode, gate_results, all_checks, partial_suite=case_ids is not None)
+    agent_config_sha256 = compute_agent_config_sha256(
+        model=agent_model,
+        reviewer_model=reviewer_model,
+        judge_model=judge_model,
+    )
     return {
         "schema_version": 2,
         "skill": SKILL_NAME,
@@ -1302,6 +1344,7 @@ def _run_eval(
         "agent_model": agent_model,
         "judge_model": judge_model,
         "reviewer_model": reviewer_model,
+        "agent_config_sha256": agent_config_sha256,
         "live_error": live_error or judge_state.get("error", ""),
         "telemetry": {
             "total_tokens": total_tokens,
@@ -1342,14 +1385,37 @@ def evidence_from_report(report: dict[str, Any]) -> dict[str, str]:
     return {"run_id": str(report["run_id"]), "mode": str(report["mode"]), "verdict": str(report["verdict"])}
 
 
+def _write_text_atomic(path: Path, body: str) -> None:
+    """Write ``body`` via a sibling temp file and ``os.replace`` so concurrent readers never observe torn JSON."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=str(path.parent),
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            handle.write(body)
+            tmp_path = Path(handle.name)
+        os.replace(tmp_path, path)
+        tmp_path = None
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            with contextlib.suppress(OSError):
+                tmp_path.unlink()
+
+
 def save_report(report: dict[str, Any], runs_dir: Path | None = None) -> Path:
-    """Write the report as ``<run_id>.json`` and ``latest_<mode>.json``; return the run file."""
+    """Atomically write the report as ``<run_id>.json`` and ``latest_<mode>.json``; return the run file."""
     target = runs_dir or RUNS_DIR
     target.mkdir(parents=True, exist_ok=True)
     body = json.dumps(report, indent=2, sort_keys=True)
     run_file = target / f"{report['run_id']}.json"
-    run_file.write_text(body, encoding="utf-8")
-    (target / f"latest_{report['mode']}.json").write_text(body, encoding="utf-8")
+    _write_text_atomic(run_file, body)
+    _write_text_atomic(target / f"latest_{report['mode']}.json", body)
     return run_file
 
 
@@ -1358,11 +1424,14 @@ def load_latest(
     runs_dir: Path | None = None,
     *,
     dataset: dict[str, Any] | None = None,
+    expected_agent_config_sha256: str | None = None,
 ) -> dict[str, Any] | None:
     """Return the most recent saved report for ``mode``, if any.
 
-    When ``dataset`` is given, a report that ran on different data is not returned: a
-    saved run says nothing about a dataset it did not evaluate.
+    When ``dataset`` is given (sign-off verification), a report that ran on different data is not
+    returned, and for ``mode == "live"`` a report whose ``agent_config_sha256`` is missing or differs
+    from ``expected_agent_config_sha256`` (defaulting to :func:`compute_agent_config_sha256`) is also
+    invalidated. Passing ``dataset=None`` returns raw saved reports for read-only inspection.
     """
     path = (runs_dir or RUNS_DIR) / f"latest_{mode}.json"
     if not path.is_file():
@@ -1370,6 +1439,17 @@ def load_latest(
     report = json.loads(path.read_text(encoding="utf-8"))
     if dataset is not None:
         if report.get("dataset", {}).get("dataset_sha256") != fsi_engine.dataset_fingerprint(dataset):
+            return None
+        if mode == MODE_LIVE:
+            expected_cfg = (
+                expected_agent_config_sha256
+                if expected_agent_config_sha256 is not None
+                else compute_agent_config_sha256()
+            )
+            if report.get("agent_config_sha256") != expected_cfg:
+                return None
+    elif expected_agent_config_sha256 is not None:
+        if report.get("agent_config_sha256") != expected_agent_config_sha256:
             return None
     return report
 
@@ -1463,6 +1543,12 @@ def main() -> None:
     parser.add_argument("--case", action="append", default=None, metavar="ID", help="Run only this case id")
     parser.add_argument("--json", action="store_true", help="Print the full report as JSON")
     parser.add_argument("--no-save", action="store_true", help="Do not write the report under _output/eval_runs")
+    parser.add_argument("--out-file", default="", help="Atomically write the full JSON report to this path")
+    parser.add_argument(
+        "--progress-stderr",
+        action="store_true",
+        help="Emit single-line eval_progress JSON objects to stderr during execution",
+    )
     parser.add_argument("--persist-bq", action="store_true", help="Append the run to BigQuery eval_runs")
     args = parser.parse_args()
 
@@ -1473,7 +1559,23 @@ def main() -> None:
         name, _, value = item.partition("=")
         overrides[name.strip()] = value.strip()
 
-    report = run_eval(mode=MODE_LIVE if args.live else MODE_OFFLINE, gates=overrides, case_ids=args.case)
+    def _emit_progress(completed: int, total: int, phase: str) -> None:
+        payload = {
+            "event": "eval_progress",
+            "completed_cases": completed,
+            "total_cases": total,
+            "phase": phase,
+        }
+        print(json.dumps(payload, separators=(",", ":")), file=sys.stderr, flush=True)
+
+    report = run_eval(
+        mode=MODE_LIVE if args.live else MODE_OFFLINE,
+        gates=overrides,
+        case_ids=args.case,
+        on_progress=_emit_progress if args.progress_stderr else None,
+    )
+    if args.out_file:
+        _write_text_atomic(Path(args.out_file), json.dumps(report, indent=2, sort_keys=True))
     if not args.no_save:
         save_report(report)
     if args.persist_bq:

@@ -2,9 +2,10 @@
 
 Serves `assets/ui/` plus JSON and OpenXML `.xlsx` endpoints with the standard library
 `ThreadingHTTPServer`. Besides the standard library it needs PyYAML and Pydantic (both
-installed with the skill) for the evaluation endpoints. It does not host the ADK agent;
-`POST /api/eval` with `mode=live` runs the agent in-process and therefore also needs
-`google-adk` and Application Default Credentials.
+installed with the skill) for the evaluation endpoints. It does not import `google-adk`
+in the parent process: `POST /api/eval`, `POST /api/eval/start`, and cold-start offline
+evaluation execute `scripts/eval_runner.py` in a scrubbed subprocess (live runs therefore
+need `google-adk` and Application Default Credentials in the child environment).
 
 Control inputs for sign-off are decided here, not by the browser: the packet hash is
 recomputed from the scenario, the evaluation evidence is the last run this server
@@ -19,6 +20,8 @@ preview is a stand-in: it is not an MCP Apps host and not an A2UI client.
 from __future__ import annotations
 
 import argparse
+from collections.abc import Callable
+import contextlib
 from http import HTTPStatus
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -26,7 +29,10 @@ import mimetypes
 import os
 from pathlib import Path
 import re
+import signal
+import subprocess
 import sys
+import tempfile
 import threading
 from typing import Any
 from urllib.parse import parse_qs, urlparse
@@ -40,19 +46,44 @@ from scripts import (  # noqa: E402
     a2ui_cards,
     eval_runner,
     filing_compare,
+    filing_text,
     fsi_engine,
+    llm_retry,
+    ltm_financials,
+    market_data,
     model_exporter,
     record_decision,
     ripple_view,
+    sec_lookup,
     sheets_reported,
     sheets_sync,
     tools,
 )
 
 UI_DIR = SKILL_ROOT / "assets" / "ui"
+EVAL_RUNNER_SCRIPT = Path(__file__).resolve().parent / "eval_runner.py"
+MAX_REQUEST_BODY_BYTES = 1_048_576
+SUBPROCESS_EVAL_TIMEOUT_S = 840.0
+
+
+class RequestTooLargeError(ValueError):
+    """Raised when an HTTP POST request body exceeds ``MAX_REQUEST_BODY_BYTES``."""
+
+
+class EvalConflictError(RuntimeError):
+    """Raised when an evaluation request arrives while another evaluation job is already running."""
+
+    def __init__(self, job_id: str) -> None:
+        super().__init__(f"Evaluation {job_id} is already in progress.")
+        self.job_id = job_id
+
 
 _EVAL_LOCK = threading.Lock()
 _LATEST_EVAL: dict[str, Any] | None = None
+_COLD_START_EVENT: threading.Event | None = None
+_COLD_START_ERROR: BaseException | None = None
+_ACTIVE_EVAL_PROCS_LOCK = threading.Lock()
+_ACTIVE_EVAL_PROCS: set[subprocess.Popen[Any]] = set()
 _EVAL_JOB: dict[str, Any] = {
     "job_id": "",
     "running": False,
@@ -92,19 +123,195 @@ def signoff_policy() -> dict[str, bool]:
     }
 
 
+def _scrubbed_eval_env(store_dir: str | Path) -> dict[str, str]:
+    """Return a copy of ``os.environ`` scrubbed for isolated bundled-data-only subprocess evaluation."""
+    store = str(store_dir)
+    env = dict(os.environ)
+    env[sec_lookup.LIVE_LOOKUP_ENV] = "false"
+    env[market_data.MARKET_LIVE_LOOKUP_ENV] = "false"
+    env[tools.OUTPUT_DIR_ENV] = store
+    env[sec_lookup.STORE_DIR_ENV] = store
+    env[filing_text.FILING_STORE_ENV] = store
+    env[ltm_financials.LTM_STORE_DIR_ENV] = store
+    env[market_data.MARKET_STORE_ENV] = store
+    env.pop(sheets_sync.SHEET_ID_ENV, None)
+    env.pop(sheets_sync.SERVICE_ACCOUNT_ENV, None)
+    return env
+
+
+def _kill_proc(proc: subprocess.Popen[Any]) -> None:
+    with contextlib.suppress(OSError):
+        if proc.poll() is None:
+            proc.kill()
+
+
+def _terminate_active_eval_procs() -> None:
+    with _ACTIVE_EVAL_PROCS_LOCK:
+        procs = list(_ACTIVE_EVAL_PROCS)
+    for proc in procs:
+        with contextlib.suppress(OSError):
+            if proc.poll() is None:
+                proc.terminate()
+    for proc in procs:
+        with contextlib.suppress(OSError, subprocess.TimeoutExpired):
+            proc.wait(timeout=3.0)
+        _kill_proc(proc)
+
+
+def _run_eval_subprocess(
+    mode: str,
+    gates: dict[str, Any] | None,
+    on_progress: Callable[[int, int, str], None] | None = None,
+    *,
+    timeout_s: float = SUBPROCESS_EVAL_TIMEOUT_S,
+) -> dict[str, Any]:
+    """Run ``scripts/eval_runner.py`` in a scrubbed child process and return its parsed report."""
+    with tempfile.TemporaryDirectory(prefix="fsi_eval_") as tmpdir:
+        out_file = Path(tmpdir) / "eval_report.json"
+        cmd = [
+            sys.executable,
+            str(EVAL_RUNNER_SCRIPT),
+            "--no-save",
+            "--out-file",
+            str(out_file),
+            "--progress-stderr",
+        ]
+        if mode == eval_runner.MODE_LIVE:
+            cmd.append("--live")
+        for key, val in (gates or {}).items():
+            cmd.append(f"--gate={key}={val}")
+
+        proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+            env=_scrubbed_eval_env(tmpdir),
+        )
+        with _ACTIVE_EVAL_PROCS_LOCK:
+            _ACTIVE_EVAL_PROCS.add(proc)
+
+        timed_out = threading.Event()
+
+        def _on_timeout() -> None:
+            timed_out.set()
+            _kill_proc(proc)
+
+        timer = threading.Timer(timeout_s, _on_timeout)
+        timer.daemon = True
+        timer.start()
+        stderr_tail: list[str] = []
+        try:
+            if proc.stderr is not None:
+                for raw_line in proc.stderr:
+                    line = raw_line.strip()
+                    if not line:
+                        continue
+                    parsed_progress = False
+                    if line.startswith("{"):
+                        try:
+                            obj = json.loads(line)
+                        except json.JSONDecodeError:
+                            obj = None
+                        if isinstance(obj, dict) and obj.get("event") == "eval_progress":
+                            parsed_progress = True
+                            if on_progress is not None:
+                                on_progress(
+                                    int(obj.get("completed_cases", 0)),
+                                    int(obj.get("total_cases", 0)),
+                                    str(obj.get("phase", "")),
+                                )
+                    if not parsed_progress:
+                        stderr_tail.append(line)
+                        if len(stderr_tail) > 10:
+                            stderr_tail.pop(0)
+            rc = proc.wait()
+        finally:
+            timer.cancel()
+            with _ACTIVE_EVAL_PROCS_LOCK:
+                _ACTIVE_EVAL_PROCS.discard(proc)
+            if proc.poll() is None:
+                with contextlib.suppress(OSError):
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=3.0)
+                except subprocess.TimeoutExpired:
+                    _kill_proc(proc)
+            if proc.stderr is not None:
+                with contextlib.suppress(OSError):
+                    proc.stderr.close()
+
+        if timed_out.is_set():
+            raise TimeoutError(f"Evaluation subprocess timed out after {timeout_s:g}s.")
+        if rc in (0, 1, 2) and out_file.is_file():
+            try:
+                report = json.loads(out_file.read_text(encoding="utf-8"))
+            except json.JSONDecodeError as exc:
+                raise RuntimeError(f"Evaluation subprocess wrote invalid JSON report: {exc}") from exc
+            if isinstance(report, dict) and "verdict" in report:
+                return report
+        tail_msg = " | ".join(stderr_tail[-3:])
+        raise RuntimeError(
+            f"Evaluation subprocess exited with code {rc} without a valid report"
+            + (f": {tail_msg}" if tail_msg else ".")
+        )
+
+
+# Overridable executor hook for in-process unit tests.
+_EVAL_EXECUTOR: Callable[
+    [str, dict[str, Any] | None, Callable[[int, int, str], None] | None], dict[str, Any]
+] = _run_eval_subprocess
+
+
 def latest_eval() -> dict[str, Any]:
-    """Return the evaluation run that sign-off is bound to, running the offline tier once if needed."""
-    global _LATEST_EVAL
+    """Return the evaluation run that sign-off is bound to, coalescing concurrent cold-start offline runs."""
+    global _LATEST_EVAL, _COLD_START_EVENT, _COLD_START_ERROR
+    wait_event: threading.Event | None = None
+    is_leader = False
     with _EVAL_LOCK:
-        if _LATEST_EVAL is None:
-            if _env_flag("FSI_PRELOAD_LATEST_LIVE", False):
-                dataset = fsi_engine.load_sample_book()
-                saved_live = eval_runner.load_latest(eval_runner.MODE_LIVE, dataset=dataset)
-                if saved_live is not None:
-                    _LATEST_EVAL = saved_live
-                    return _LATEST_EVAL
-            _LATEST_EVAL = eval_runner.run_eval(mode=eval_runner.MODE_OFFLINE)
-        return _LATEST_EVAL
+        if _LATEST_EVAL is not None:
+            return _LATEST_EVAL
+        if _env_flag("FSI_PRELOAD_LATEST_LIVE", False):
+            dataset = fsi_engine.load_sample_book()
+            saved_live = eval_runner.load_latest(eval_runner.MODE_LIVE, dataset=dataset)
+            if saved_live is not None:
+                _LATEST_EVAL = saved_live
+                return _LATEST_EVAL
+        if _COLD_START_EVENT is not None:
+            wait_event = _COLD_START_EVENT
+        else:
+            _COLD_START_EVENT = threading.Event()
+            _COLD_START_ERROR = None
+            wait_event = _COLD_START_EVENT
+            is_leader = True
+
+    if not is_leader:
+        if wait_event is not None:
+            wait_event.wait()
+        with _EVAL_LOCK:
+            if _LATEST_EVAL is not None:
+                return _LATEST_EVAL
+            if _COLD_START_ERROR is not None:
+                raise _COLD_START_ERROR
+        return latest_eval()
+
+    try:
+        report = _EVAL_EXECUTOR(eval_runner.MODE_OFFLINE, None, None)
+        with _EVAL_LOCK:
+            if _LATEST_EVAL is None:
+                _LATEST_EVAL = report
+            return _LATEST_EVAL
+    except BaseException as exc:
+        with _EVAL_LOCK:
+            _COLD_START_ERROR = exc
+        raise
+    finally:
+        with _EVAL_LOCK:
+            evt = _COLD_START_EVENT
+            _COLD_START_EVENT = None
+            if evt is not None:
+                evt.set()
 
 
 def _analysis_for(body: dict[str, Any], dataset: dict[str, Any]) -> dict[str, Any]:
@@ -220,49 +427,34 @@ def handle_sheet_reported(body: dict[str, Any]) -> dict[str, Any]:
     return {**written, "not_available": not_available}
 
 
-def handle_eval_request(body: dict[str, Any]) -> dict[str, Any]:
-    """Run the evaluation (offline replay or live agent run) and make it the sign-off evidence."""
-    global _LATEST_EVAL
-    mode = str(body.get("mode", eval_runner.MODE_OFFLINE))
-    gates = body.get("gates") if isinstance(body.get("gates"), dict) else None
-    report = eval_runner.run_eval(mode=mode, gates=gates)
-    eval_runner.save_report(report)
-    with _EVAL_LOCK:
-        _LATEST_EVAL = report
-    return report
-
-
-def handle_eval_start(body: dict[str, Any]) -> dict[str, Any]:
-    """Start an evaluation asynchronously in a background thread so HTTP proxies never time out."""
-    global _LATEST_EVAL
-    mode = str(body.get("mode", eval_runner.MODE_OFFLINE))
+def _launch_eval_job(
+    mode: str,
+    gates: dict[str, Any] | None,
+) -> tuple[dict[str, Any], threading.Event, dict[str, Any]]:
+    """Validate inputs, claim the single active-job slot, and spawn one worker running ``_EVAL_EXECUTOR``."""
     if mode not in (eval_runner.MODE_OFFLINE, eval_runner.MODE_LIVE):
         raise ValueError(f"Unknown eval mode {mode!r}.")
-    gates = body.get("gates") if isinstance(body.get("gates"), dict) else None
     eval_runner.merge_gates(gates)
-    cases = eval_runner.load_cases()
+    total_cases = len(eval_runner.load_cases())
 
     with _EVAL_LOCK:
         if _EVAL_JOB["running"]:
-            return {
-                "job_id": _EVAL_JOB["job_id"],
-                "running": True,
-                "completed_cases": _EVAL_JOB["completed_cases"],
-                "total_cases": _EVAL_JOB["total_cases"],
-                "phase": _EVAL_JOB["phase"],
-            }
+            raise EvalConflictError(str(_EVAL_JOB["job_id"]))
         job_id = f"eval-{os.urandom(6).hex()}"
         _EVAL_JOB.update(
             {
                 "job_id": job_id,
                 "running": True,
                 "completed_cases": 0,
-                "total_cases": len(cases),
+                "total_cases": total_cases,
                 "phase": "starting",
                 "error": "",
                 "report": None,
             }
         )
+
+    done_event = threading.Event()
+    outcome: dict[str, Any] = {"report": None, "exception": None}
 
     def _on_progress(completed: int, total: int, phase: str) -> None:
         with _EVAL_LOCK:
@@ -273,20 +465,31 @@ def handle_eval_start(body: dict[str, Any]) -> dict[str, Any]:
 
     def _worker() -> None:
         global _LATEST_EVAL
+        llm_retry.log_event("eval_job", action="start", job_id=job_id, mode=mode)
         try:
-            report = eval_runner.run_eval(mode=mode, gates=gates, on_progress=_on_progress)
+            report = _EVAL_EXECUTOR(mode, gates, _on_progress)
             eval_runner.save_report(report)
+            outcome["report"] = report
             with _EVAL_LOCK:
                 _LATEST_EVAL = report
                 _EVAL_JOB.update(
                     {
                         "running": False,
-                        "completed_cases": len(cases),
+                        "completed_cases": total_cases,
                         "phase": "done",
                         "report": report,
                     }
                 )
+            llm_retry.log_event(
+                "eval_job",
+                action="done",
+                job_id=job_id,
+                mode=mode,
+                run_id=report.get("run_id", ""),
+                verdict=report.get("verdict", ""),
+            )
         except BaseException as exc:  # noqa: BLE001 - capture CancelledError/Exception cleanly for status polling
+            outcome["exception"] = exc
             with _EVAL_LOCK:
                 _EVAL_JOB.update(
                     {
@@ -295,15 +498,46 @@ def handle_eval_start(body: dict[str, Any]) -> dict[str, Any]:
                         "error": f"{type(exc).__name__}: {exc}",
                     }
                 )
+            llm_retry.log_event(
+                "eval_job",
+                level="ERROR",
+                action="error",
+                job_id=job_id,
+                mode=mode,
+                error_type=type(exc).__name__,
+                error=str(exc)[:300],
+            )
+        finally:
+            done_event.set()
 
     threading.Thread(target=_worker, name=f"fsi-{job_id}", daemon=True).start()
-    return {
+    snapshot = {
         "job_id": job_id,
         "running": True,
         "completed_cases": 0,
-        "total_cases": len(cases),
+        "total_cases": total_cases,
         "phase": "starting",
     }
+    return snapshot, done_event, outcome
+
+
+def handle_eval_request(body: dict[str, Any]) -> dict[str, Any]:
+    """Run the evaluation synchronously via the unified coordinator and make it the sign-off evidence."""
+    mode = str(body.get("mode", eval_runner.MODE_OFFLINE))
+    gates = body.get("gates") if isinstance(body.get("gates"), dict) else None
+    _, done_event, outcome = _launch_eval_job(mode, gates)
+    done_event.wait()
+    if outcome["exception"] is not None:
+        raise outcome["exception"]
+    return outcome["report"]
+
+
+def handle_eval_start(body: dict[str, Any]) -> dict[str, Any]:
+    """Start an evaluation asynchronously in a background thread so HTTP proxies never time out."""
+    mode = str(body.get("mode", eval_runner.MODE_OFFLINE))
+    gates = body.get("gates") if isinstance(body.get("gates"), dict) else None
+    snapshot, _, _ = _launch_eval_job(mode, gates)
+    return snapshot
 
 
 def handle_eval_status() -> dict[str, Any]:
@@ -406,6 +640,8 @@ class WorkstationRequestHandler(SimpleHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         if length <= 0:
             return {}
+        if length > MAX_REQUEST_BODY_BYTES:
+            raise RequestTooLargeError(f"Request body exceeds limit of {MAX_REQUEST_BODY_BYTES} bytes.")
         body = json.loads(self.rfile.read(length).decode("utf-8"))
         if not isinstance(body, dict):
             raise ValueError("Request body must be a JSON object.")
@@ -423,8 +659,11 @@ class WorkstationRequestHandler(SimpleHTTPRequestHandler):
             )
 
     def _serve_get(self) -> None:
-        """Answer one GET: an `/api/*` read, the workbook download, or a static file of `assets/ui/`."""
+        """Answer one GET: `/healthz`, an `/api/*` read, the workbook download, or a static file of `assets/ui/`."""
         parsed = urlparse(self.path)
+        if parsed.path == "/healthz":
+            self._send_json({"status": "ok"})
+            return
         if parsed.path == "/api/bootstrap":
             self._send_json(build_bootstrap_payload())
             return
@@ -518,6 +757,19 @@ class WorkstationRequestHandler(SimpleHTTPRequestHandler):
                 self._send_json(handle_sheet_reported(body))
             else:
                 self._send_json({"error": f"Unknown endpoint {parsed.path}"}, status=HTTPStatus.NOT_FOUND)
+        except RequestTooLargeError as exc:
+            self.close_connection = True
+            self._send_json({"error": str(exc)}, status=HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+        except EvalConflictError as exc:
+            self._send_json(
+                {
+                    "status": "conflict",
+                    "error_code": "eval_in_progress",
+                    "job_id": exc.job_id,
+                    "error": f"Evaluation {exc.job_id} is already in progress.",
+                },
+                status=HTTPStatus.CONFLICT,
+            )
         except sheets_sync.SheetsError as exc:
             status = HTTPStatus.BAD_REQUEST if exc.code in _SHEET_ERRORS_TO_ACT_ON else HTTPStatus.BAD_GATEWAY
             self._send_json({"error": str(exc), "error_code": exc.code}, status=status)
@@ -538,13 +790,23 @@ class WorkstationRequestHandler(SimpleHTTPRequestHandler):
 def run_server(host: str = "127.0.0.1", port: int = 8080) -> None:
     """Serve the workstation until interrupted."""
     server = ThreadingHTTPServer((host, port), WorkstationRequestHandler)
+    prev_sigterm = None
+    if threading.current_thread() is threading.main_thread():
+        def _handle_sigterm(signum: int, frame: Any) -> None:
+            _terminate_active_eval_procs()
+            threading.Thread(target=server.shutdown, daemon=True).start()
+
+        prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
     print(f"FSI Capital Markets Analyst workstation listening on http://{host}:{port}")
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
     finally:
+        _terminate_active_eval_procs()
         server.server_close()
+        if prev_sigterm is not None:
+            signal.signal(signal.SIGTERM, prev_sigterm)
 
 
 def main() -> None:

@@ -611,7 +611,13 @@ def main(argv: list[str] | None = None) -> None:
         return
     import uvicorn
 
-    uvicorn.run(build_streamable_http_app(full_suite=args.full_suite), host=args.host, port=args.port, log_level="info")
+    uvicorn.run(
+        build_streamable_http_app(full_suite=args.full_suite),
+        host=args.host,
+        port=args.port,
+        log_level="info",
+        limit_concurrency=16,
+    )
 
 
 if __name__ == "__main__":

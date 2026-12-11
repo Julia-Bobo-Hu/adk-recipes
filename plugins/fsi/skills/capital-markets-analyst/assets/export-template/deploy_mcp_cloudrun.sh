@@ -43,6 +43,9 @@ fi
 if [[ -n "${FSI_SHEETS_SERVICE_ACCOUNT:-}" ]]; then
   ENV_PAIRS+=("FSI_SHEETS_SERVICE_ACCOUNT=${FSI_SHEETS_SERVICE_ACCOUNT}")
 fi
+if [[ -n "${FSI_LOG_LEVEL:-}" ]]; then
+  ENV_PAIRS+=("FSI_LOG_LEVEL=${FSI_LOG_LEVEL}")
+fi
 ENV_ARG=()
 if [[ ${#ENV_PAIRS[@]} -gt 0 ]]; then
   IFS=, eval 'JOINED="${ENV_PAIRS[*]}"'
@@ -60,7 +63,8 @@ gcloud run deploy "${SERVICE_NAME}" \
   --no-cpu-throttling \
   --min-instances=1 \
   --max-instances=4 \
-  --memory=1Gi \
+  --concurrency=12 \
+  --memory=2Gi \
   "${ENV_ARG[@]}" \
   --quiet
 
