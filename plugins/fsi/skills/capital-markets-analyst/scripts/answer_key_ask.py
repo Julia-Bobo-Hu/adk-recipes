@@ -36,7 +36,7 @@ SKILL_ROOT = Path(__file__).resolve().parent.parent
 if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
-from scripts import answer_key  # noqa: E402
+from scripts import answer_key, llm_retry  # noqa: E402
 
 SYSTEM_CLOSED_BOOK = "closed_book"
 SYSTEM_WEB_SEARCH = "web_search"
@@ -113,42 +113,55 @@ def _usage(response: Any) -> dict[str, int | None]:
 
 
 def ask_model(client: Any, model: str, prompt: str, *, search: bool, timeout_s: int = DEFAULT_TIMEOUT_S) -> dict[str, Any]:
-    """One model call, repeated after a failure. Never raises: a final failure is returned in ``error``.
+    """One model call, retried on transient failures. Never raises: a final failure is returned in ``error``.
 
     Args:
         client: A ``google.genai`` client, or a stand-in with ``models.generate_content``.
         model: Model id.
         prompt: The question, with the final-line rule.
         search: Whether the model may use Google Search grounding.
-        timeout_s: Seconds one attempt may take; an attempt that takes longer counts as a failure.
+        timeout_s: Seconds one attempt may take (clamped to 45 s per attempt).
     """
     from google.genai import types  # noqa: PLC0415 - only needed when a model is called
 
+    attempt_timeout_s = min(timeout_s, 45)
     config = types.GenerateContentConfig(
         temperature=0,
         system_instruction=SYSTEM_INSTRUCTION,
         tools=[types.Tool(google_search=types.GoogleSearch())] if search else None,
         # In milliseconds. Without it one request that never returns would stall the whole run.
-        http_options=types.HttpOptions(timeout=timeout_s * 1000),
+        http_options=types.HttpOptions(
+            timeout=attempt_timeout_s * 1000,
+            retry_options=types.HttpRetryOptions(attempts=1),
+        ),
     )
-    error = ""
-    for attempt in range(1, ATTEMPTS + 1):
-        started = time.monotonic()
-        try:
-            response = client.models.generate_content(model=model, contents=prompt, config=config)
-            return {
-                "answer": _reply_text(response),
-                "latency_s": round(time.monotonic() - started, 2),
-                "attempts": attempt,
-                "usage": _usage(response),
-                "search": _search_record(response),
-                "error": "",
-            }
-        except Exception as exc:  # noqa: BLE001 - any failure is recorded and retried
-            error = f"{type(exc).__name__}: {exc}"[:400]
-            if attempt < ATTEMPTS:
-                time.sleep(BACKOFF_SECONDS[attempt - 1])
-    return {"answer": "", "latency_s": None, "attempts": ATTEMPTS, "usage": {}, "search": {}, "error": error}
+    stats = llm_retry.RetryStats()
+    started = time.monotonic()
+    try:
+        response, _ = llm_retry.call_with_retry(
+            lambda: client.models.generate_content(model=model, contents=prompt, config=config),
+            max_attempts=ATTEMPTS,
+            sleep_fn=time.sleep,
+            stats=stats,
+            logger_context={"caller": "answer_key_ask", "model": model},
+        )
+        return {
+            "answer": _reply_text(response),
+            "latency_s": round(time.monotonic() - started, 2),
+            "attempts": stats.retries + 1,
+            "usage": _usage(response),
+            "search": _search_record(response),
+            "error": "",
+        }
+    except Exception as exc:  # noqa: BLE001 - final failure is recorded in the row
+        return {
+            "answer": "",
+            "latency_s": None,
+            "attempts": stats.retries + 1,
+            "usage": {},
+            "search": {},
+            "error": f"{type(exc).__name__}: {exc}"[:400],
+        }
 
 
 def run_model(args: argparse.Namespace, pending: list[dict[str, Any]], sink: Sink, client: Any | None = None) -> None:
@@ -190,7 +203,7 @@ async def _run_plugin_agent(args: argparse.Namespace, pending: list[dict[str, An
     )
     gate = asyncio.Semaphore(args.workers)
 
-    async def ask(question: dict[str, Any], tool_calls: list[str]) -> str:
+    async def ask(question: dict[str, Any], tool_calls: list[str], metrics: dict[str, Any]) -> str:
         """Run the agent on one question in a fresh session; return its final text."""
         answer = ""
         runner = InMemoryRunner(agent=agent, app_name=APP_NAME)
@@ -198,8 +211,26 @@ async def _run_plugin_agent(args: argparse.Namespace, pending: list[dict[str, An
         message = types.Content(role="user", parts=[types.Part(text=question["prompt"])])
         async for event in runner.run_async(user_id="key", session_id=session.id, new_message=message):
             tool_calls.extend(call.name for call in event.get_function_calls())
+            get_responses = getattr(event, "get_function_responses", None)
+            if callable(get_responses):
+                for resp in get_responses():
+                    resp_dict = dict(getattr(resp, "response", None) or {})
+                    metrics["tool_payload_bytes"] += len(
+                        json.dumps(resp_dict, ensure_ascii=False, default=str).encode("utf-8")
+                    )
+            usage_meta = None if getattr(event, "partial", False) else getattr(event, "usage_metadata", None)
+            if usage_meta is not None:
+                for key in (
+                    "prompt_token_count",
+                    "candidates_token_count",
+                    "thoughts_token_count",
+                    "total_token_count",
+                ):
+                    metrics["usage"][key] += int(getattr(usage_meta, key, None) or 0)
             if event.is_final_response() and event.content and event.content.parts:
-                text = "".join(part.text or "" for part in event.content.parts)
+                text = "".join(
+                    part.text or "" for part in event.content.parts if not getattr(part, "thought", False)
+                )
                 if text.strip() and not answer_review.is_review_note(text):
                     answer = text
         return answer
@@ -209,12 +240,23 @@ async def _run_plugin_agent(args: argparse.Namespace, pending: list[dict[str, An
             started = time.monotonic()
             answer, error = "", ""
             tool_calls: list[str] = []
-            try:
-                answer = await asyncio.wait_for(ask(question, tool_calls), timeout=args.timeout)
-            except asyncio.TimeoutError:
-                error = f"TimeoutError: no reply within {args.timeout} s"
-            except Exception as exc:  # noqa: BLE001 - recorded; a rerun asks the question again
-                error = f"{type(exc).__name__}: {exc}"[:400]
+            metrics: dict[str, Any] = {
+                "usage": {
+                    "prompt_token_count": 0,
+                    "candidates_token_count": 0,
+                    "thoughts_token_count": 0,
+                    "total_token_count": 0,
+                },
+                "tool_payload_bytes": 0,
+            }
+            with llm_retry.scoped_retry_counter() as retry_stats:
+                try:
+                    answer = await asyncio.wait_for(ask(question, tool_calls, metrics), timeout=args.timeout)
+                except asyncio.TimeoutError:
+                    error = f"TimeoutError: no reply within {args.timeout} s"
+                except Exception as exc:  # noqa: BLE001 - recorded; a rerun asks the question again
+                    error = f"{type(exc).__name__}: {exc}"[:400]
+                retry_count = retry_stats.retries
             sink.write(
                 {
                     "id": question["id"],
@@ -223,6 +265,11 @@ async def _run_plugin_agent(args: argparse.Namespace, pending: list[dict[str, An
                     "answer": answer,
                     "latency_s": round(time.monotonic() - started, 2),
                     "tool_calls": tool_calls,
+                    "usage": metrics["usage"],
+                    "tool_payload_bytes": metrics["tool_payload_bytes"],
+                    "retry_count": retry_count,
+                    "rule1_prose_math_flags": [],
+                    "rule1_nudged": False,
                     "error": error,
                 }
             )
@@ -253,7 +300,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--timeout",
         type=int,
         default=DEFAULT_TIMEOUT_S,
-        help="seconds allowed per question for plugin_agent, and per attempt for a model call",
+        help="seconds allowed per question for plugin_agent, and per attempt for a model call (clamped to 45 s per bare-model attempt)",
     )
     return parser
 

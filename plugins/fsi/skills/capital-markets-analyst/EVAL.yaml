@@ -1609,3 +1609,118 @@ cases:
   - type: response_mentions
     any_of:
     - .xlsx
+- id: reported_financials_filtered_universe
+  prompt: Compare latest-year revenue and operating margin across AAPL, MSFT, NVDA, AMZN, JPM, DAL, UAL, BA, GE, and INTC.
+    Name the highest operating margin and note any issuer whose operating margin could not be computed.
+  metadata:
+    skill_name: fsi-capital-markets-analyst
+    products:
+    - Gemini Enterprise Agent Platform
+    category: reported_financials
+    golden_call:
+      tool: get_reported_financials
+      args:
+        tickers:
+        - AAPL
+        - MSFT
+        - NVDA
+        - AMZN
+        - JPM
+        - DAL
+        - UAL
+        - BA
+        - GE
+        - INTC
+        fiscal_years: 1
+        fields:
+        - revenue
+        - operating_margin_pct
+  rubric:
+  - The response MUST report NVIDIA's latest operating margin of 60.38% (highest among the ten issuers) and revenue of 215,938
+    USD millions.
+  - The response MUST state that JPM and GE do not have a computed operating margin because operating_income is not tagged.
+  - The response SHOULD cite the Form 10-K accession numbers or filing links returned by the tool.
+  assertions:
+  - type: tool_called
+    tool: get_reported_financials
+  fsi_assertions:
+  - type: golden_field
+    metric: reported_financials
+    path: status
+    equals: ok
+  - type: golden_field
+    metric: reported_financials
+    path: line_items.revenue.unit
+    equals: USD millions
+  - type: golden_field
+    metric: reported_financials
+    path: computed_metrics.operating_margin_pct.unit
+    equals: percent
+  - type: golden_field
+    metric: reported_financials
+    path: comparison.rows[ticker=NVDA].operating_margin_pct
+    equals: '60.38'
+  - type: golden_field
+    metric: reported_financials
+    path: companies[ticker=NVDA].fiscal_years[fiscal_year=2026].reported.revenue.value
+    equals: '215938'
+  - type: golden_field
+    metric: coverage_honesty
+    path: companies[ticker=JPM].fiscal_years[fiscal_year=2025].not_computed.operating_margin_pct
+    contains: not tagged
+  - type: golden_field
+    metric: reported_financials
+    path: companies[ticker=NVDA].fiscal_years[fiscal_year=2026].reported.revenue.accession_number
+    equals: '0001045810-26-000021'
+  - type: golden_field
+    metric: reported_financials
+    path: companies[ticker=NVDA].tags.revenue
+    equals: us-gaap:Revenues
+  - type: response_mentions
+    any_of:
+    - '60.38'
+  - type: response_mentions
+    any_of:
+    - '215,938'
+    - '215938'
+  - type: response_figures_reviewed
+- id: static_supply_chain_batch_audit
+  prompt: Audit all static disclosed customer and supplier supply-chain links across the covered universe from Form 10-K filings,
+    without running a market shock scenario.
+  metadata:
+    skill_name: fsi-capital-markets-analyst
+    products:
+    - Gemini Enterprise Agent Platform
+    category: citation_provenance
+    golden_call:
+      tool: lookup_statutory_filing_facts
+      args:
+        tickers:
+        - ALL
+        sections:
+        - supply_chain_links
+  rubric:
+  - The response MUST list disclosed supply-chain links from the covered universe (including aerospace and semiconductor customer-supplier
+    disclosures) with their Form 10-K citations.
+  - The response MUST NOT call run_portfolio_shock_analysis or fabricate shock impacts when only a static supply-chain audit
+    was requested.
+  - The response SHOULD note the source posture and distinguish links with a disclosed revenue share from links without one.
+  assertions:
+  - type: tool_called
+    tool: lookup_statutory_filing_facts
+  fsi_assertions:
+  - type: golden_field
+    path: status
+    equals: ok
+  - type: golden_field
+    path: supply_chain_link_count
+    equals: 12
+  - type: golden_citations
+  - type: response_mentions
+    any_of:
+    - BA
+    - Boeing
+  - type: response_mentions
+    any_of:
+    - AAPL
+    - Apple

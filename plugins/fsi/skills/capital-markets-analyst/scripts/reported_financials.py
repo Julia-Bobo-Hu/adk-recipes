@@ -18,6 +18,7 @@ from an EDGAR cache::
 from __future__ import annotations
 
 import argparse
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
@@ -93,6 +94,8 @@ class Metric:
     label: str
     unit: str
     formula: str
+    inputs: tuple[str, ...] = ()
+    needs_prior: bool = False
 
 
 def _usd(key: str, label: str, period: str, *tags: str) -> LineItem:
@@ -220,21 +223,68 @@ _ANCHOR_KEYS = ("net_income", "revenue", "diluted_eps", "operating_cash_flow")
 
 _GROWTH = "({0} - prior-year {0}) / prior-year {0} x 100"
 COMPUTED_METRICS: tuple[Metric, ...] = (
-    Metric("revenue_change", "Change in revenue", USD_MILLIONS, "revenue - prior-year revenue"),
-    Metric("revenue_growth_pct", "Revenue growth", PERCENT, _GROWTH.format("revenue")),
-    Metric("operating_income_growth_pct", "Operating income growth", PERCENT, _GROWTH.format("operating_income")),
-    Metric("net_income_change", "Change in net income", USD_MILLIONS, "net_income - prior-year net_income"),
-    Metric("net_income_growth_pct", "Net income growth", PERCENT, _GROWTH.format("net_income")),
-    Metric("diluted_eps_growth_pct", "Diluted EPS growth", PERCENT, _GROWTH.format("diluted_eps")),
-    Metric("gross_margin_pct", "Gross margin", PERCENT, "gross_profit / revenue x 100"),
-    Metric("operating_margin_pct", "Operating margin", PERCENT, "operating_income / revenue x 100"),
-    Metric("pretax_margin_pct", "Pre-tax margin", PERCENT, "pretax_income / revenue x 100"),
-    Metric("net_margin_pct", "Net margin", PERCENT, "net_income / revenue x 100"),
-    Metric("rd_pct_of_revenue", "R&D as a share of revenue", PERCENT, "research_and_development / revenue x 100"),
-    Metric("effective_tax_rate_pct", "Effective tax rate", PERCENT, "effective_tax_rate x 100"),
-    Metric("free_cash_flow", "Free cash flow", USD_MILLIONS, "operating_cash_flow - capital_expenditure"),
-    Metric("free_cash_flow_margin_pct", "Free cash flow margin", PERCENT, "free_cash_flow / revenue x 100"),
+    Metric("revenue_change", "Change in revenue", USD_MILLIONS, "revenue - prior-year revenue", inputs=("revenue",), needs_prior=True),
+    Metric("revenue_growth_pct", "Revenue growth", PERCENT, _GROWTH.format("revenue"), inputs=("revenue",), needs_prior=True),
+    Metric(
+        "operating_income_growth_pct",
+        "Operating income growth",
+        PERCENT,
+        _GROWTH.format("operating_income"),
+        inputs=("operating_income",),
+        needs_prior=True,
+    ),
+    Metric("net_income_change", "Change in net income", USD_MILLIONS, "net_income - prior-year net_income", inputs=("net_income",), needs_prior=True),
+    Metric("net_income_growth_pct", "Net income growth", PERCENT, _GROWTH.format("net_income"), inputs=("net_income",), needs_prior=True),
+    Metric("diluted_eps_growth_pct", "Diluted EPS growth", PERCENT, _GROWTH.format("diluted_eps"), inputs=("diluted_eps",), needs_prior=True),
+    Metric("gross_margin_pct", "Gross margin", PERCENT, "gross_profit / revenue x 100", inputs=("gross_profit", "revenue")),
+    Metric("operating_margin_pct", "Operating margin", PERCENT, "operating_income / revenue x 100", inputs=("operating_income", "revenue")),
+    Metric("pretax_margin_pct", "Pre-tax margin", PERCENT, "pretax_income / revenue x 100", inputs=("pretax_income", "revenue")),
+    Metric("net_margin_pct", "Net margin", PERCENT, "net_income / revenue x 100", inputs=("net_income", "revenue")),
+    Metric(
+        "rd_pct_of_revenue",
+        "R&D as a share of revenue",
+        PERCENT,
+        "research_and_development / revenue x 100",
+        inputs=("research_and_development", "revenue"),
+    ),
+    Metric("effective_tax_rate_pct", "Effective tax rate", PERCENT, "effective_tax_rate x 100", inputs=("effective_tax_rate",)),
+    Metric(
+        "free_cash_flow",
+        "Free cash flow",
+        USD_MILLIONS,
+        "operating_cash_flow - capital_expenditure",
+        inputs=("operating_cash_flow", "capital_expenditure"),
+    ),
+    Metric(
+        "free_cash_flow_margin_pct",
+        "Free cash flow margin",
+        PERCENT,
+        "free_cash_flow / revenue x 100",
+        inputs=("operating_cash_flow", "capital_expenditure", "revenue"),
+    ),
 )
+METRICS_BY_KEY: dict[str, Metric] = {metric.key: metric for metric in COMPUTED_METRICS}
+VALID_FIELDS: frozenset[str] = frozenset(ITEMS_BY_KEY) | frozenset(METRICS_BY_KEY)
+
+
+def validate_fields(fields: Iterable[str]) -> set[str]:
+    """Validate and normalize requested field keys; empty input returns an empty set (unfiltered)."""
+    selected: set[str] = set()
+    unknown: list[str] = []
+    for raw in fields:
+        cleaned = str(raw).strip().lower()
+        if not cleaned:
+            raise ValueError(f"Empty field name in fields. Valid fields: {', '.join(sorted(VALID_FIELDS))}.")
+        if cleaned not in VALID_FIELDS:
+            if cleaned not in unknown:
+                unknown.append(cleaned)
+        else:
+            selected.add(cleaned)
+    if unknown:
+        raise ValueError(
+            f"Unknown field(s): {', '.join(unknown)}. Valid fields: {', '.join(sorted(VALID_FIELDS))}."
+        )
+    return selected
 # What a comparison row shows for each company's latest fiscal year: reported items, then computed ones.
 COMPARISON_ITEMS = ("revenue", "net_income", "diluted_eps", "long_term_debt")
 COMPARISON_METRICS = (
@@ -587,21 +637,52 @@ def _filing_view(cik: str, accession: str, entry: dict[str, Any]) -> dict[str, A
     return view
 
 
-def company_view(record: dict[str, Any], *, years: int = MAX_VIEW_YEARS, origin: str) -> dict[str, Any]:
+def company_view(
+    record: dict[str, Any],
+    *,
+    years: int = MAX_VIEW_YEARS,
+    origin: str,
+    fields: set[str] | None = None,
+) -> dict[str, Any]:
     """What the agent tool returns for one company: reported values, computed metrics and sources."""
+    selected = validate_fields(fields) if fields else None
     all_years = record["fiscal_years"]
     shown: list[dict[str, Any]] = []
     cited: set[str] = set()
+    cited_item_keys: set[str] = set()
     for index, year in enumerate(all_years[:years]):
         end = year["period_end"]
         prior_end = all_years[index + 1]["period_end"] if index + 1 < len(all_years) else None
         reported: dict[str, dict[str, str]] = {}
         for item in LINE_ITEMS:
+            if selected is not None and item.key not in selected:
+                continue
             value = (record["items"].get(item.key) or {}).get("values", {}).get(end)
             if value is not None:
                 reported[item.key] = dict(value)
                 cited.add(value["accession_number"])
-        computed, not_computed = computed_metrics(record, end, prior_end)
+                cited_item_keys.add(item.key)
+        all_computed, all_not_computed = computed_metrics(record, end, prior_end)
+        if selected is None:
+            computed = all_computed
+            not_computed = all_not_computed
+            not_tagged = [item.key for item in LINE_ITEMS if item.key not in reported]
+        else:
+            computed = {key: val for key, val in all_computed.items() if key in selected}
+            not_computed = {key: reason for key, reason in all_not_computed.items() if key in selected}
+            not_tagged = [item.key for item in LINE_ITEMS if item.key in selected and item.key not in reported]
+            # Preserve exact XBRL tags and Form 10-K filing provenance for successfully computed metrics.
+            for metric_key in computed:
+                metric = METRICS_BY_KEY[metric_key]
+                for input_key in metric.inputs:
+                    cited_item_keys.add(input_key)
+                    cur_cell = _cell(record, input_key, end)
+                    if cur_cell is not None:
+                        cited.add(cur_cell["accession_number"])
+                    if metric.needs_prior and prior_end is not None:
+                        prior_cell = _cell(record, input_key, prior_end)
+                        if prior_cell is not None:
+                            cited.add(prior_cell["accession_number"])
         shown.append(
             {
                 "fiscal_year": year["fiscal_year"],
@@ -610,9 +691,14 @@ def company_view(record: dict[str, Any], *, years: int = MAX_VIEW_YEARS, origin:
                 "reported": reported,
                 "computed": computed,
                 "not_computed": not_computed,
-                "not_tagged": [item.key for item in LINE_ITEMS if item.key not in reported],
+                "not_tagged": not_tagged,
             }
         )
+    tags = (
+        {key: entry["tag"] for key, entry in record["items"].items()}
+        if selected is None
+        else {key: entry["tag"] for key, entry in record["items"].items() if key in cited_item_keys}
+    )
     return {
         "ticker": record["ticker"],
         "name": record["name"],
@@ -623,7 +709,7 @@ def company_view(record: dict[str, Any], *, years: int = MAX_VIEW_YEARS, origin:
         "source_posture": record["source_posture"],
         "retrieved_at_utc": record["retrieved_at_utc"],
         "facts_sha256": record["facts_sha256"],
-        "tags": {key: entry["tag"] for key, entry in record["items"].items()},
+        "tags": tags,
         "filings": {
             accession: _filing_view(record["cik"], accession, record["filings"][accession])
             for accession in sorted(cited)
@@ -632,8 +718,15 @@ def company_view(record: dict[str, Any], *, years: int = MAX_VIEW_YEARS, origin:
     }
 
 
-def comparison_rows(views: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def comparison_rows(views: list[dict[str, Any]], *, fields: set[str] | None = None) -> list[dict[str, Any]]:
     """One row per company for its latest fiscal year; a missing figure is None, never zero."""
+    selected = validate_fields(fields) if fields else None
+    if selected is not None:
+        item_keys = tuple(item.key for item in LINE_ITEMS if item.key in selected)
+        metric_keys = tuple(metric.key for metric in COMPUTED_METRICS if metric.key in selected)
+    else:
+        item_keys = COMPARISON_ITEMS
+        metric_keys = COMPARISON_METRICS
     rows: list[dict[str, Any]] = []
     for view in views:
         latest = view["fiscal_years"][0]
@@ -643,21 +736,27 @@ def comparison_rows(views: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "fiscal_year": latest["fiscal_year"],
             "period_end": latest["period_end"],
         }
-        for key in COMPARISON_ITEMS:
+        for key in item_keys:
             row[key] = (latest["reported"].get(key) or {}).get("value")
-        for key in COMPARISON_METRICS:
+        for key in metric_keys:
             row[key] = latest["computed"].get(key)
         rows.append(row)
     return rows
 
 
-def legends() -> dict[str, dict[str, dict[str, str]]]:
+def legends(*, fields: set[str] | None = None) -> dict[str, dict[str, dict[str, str]]]:
     """Labels and units of the line items, and labels, units and formulas of the computed metrics."""
+    selected = validate_fields(fields) if fields else None
     return {
-        "line_items": {item.key: {"label": item.label, "unit": item.unit} for item in LINE_ITEMS},
+        "line_items": {
+            item.key: {"label": item.label, "unit": item.unit}
+            for item in LINE_ITEMS
+            if selected is None or item.key in selected
+        },
         "computed_metrics": {
             metric.key: {"label": metric.label, "unit": metric.unit, "formula": metric.formula}
             for metric in COMPUTED_METRICS
+            if selected is None or metric.key in selected
         },
     }
 
@@ -682,9 +781,15 @@ def load_bundle(path: Path | None = None) -> dict[str, Any]:
         return json.load(handle)
 
 
-def bundled_record(ticker: str, path: Path | None = None) -> dict[str, Any] | None:
+def bundled_record(
+    ticker: str,
+    path: Path | None = None,
+    *,
+    bundle: dict[str, Any] | None = None,
+) -> dict[str, Any] | None:
     """The bundled record of one ticker, hash-checked, or None when the ticker is not bundled."""
-    record = load_bundle(path)["companies"].get(ticker)
+    source = bundle if bundle is not None else load_bundle(path)
+    record = source["companies"].get(ticker)
     return checked_record(record, f"bundled record {ticker}") if record else None
 
 

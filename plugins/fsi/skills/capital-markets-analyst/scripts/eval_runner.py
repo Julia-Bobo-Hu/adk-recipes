@@ -29,6 +29,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -48,6 +49,7 @@ from scripts import (  # noqa: E402
     answer_review,
     filing_text,
     fsi_engine,
+    llm_retry,
     ltm_financials,
     market_data,
     record_decision,
@@ -152,6 +154,10 @@ class Check:
     mandatory: bool = True
 
 
+LIVE_CASE_TIMEOUT_S = 180.0
+LIVE_REVIEWER_TIMEOUT_S = 120.0
+
+
 @dataclass
 class AgentTrace:
     """What the agent did for one prompt."""
@@ -160,6 +166,15 @@ class AgentTrace:
     tool_results: list[dict[str, Any]] = field(default_factory=list)
     final_text: str = ""
     error: str = ""
+    prompt_tokens: int = 0
+    candidates_tokens: int = 0
+    thoughts_tokens: int = 0
+    total_tokens: int = 0
+    tool_payload_bytes: int = 0
+    retry_count: int = 0
+    elapsed_ms: float = 0.0
+    rule1_prose_math_flags: list[str] = field(default_factory=list)
+    rule1_nudged: bool = False
 
 
 class RubricJudge(Protocol):
@@ -606,7 +621,12 @@ def _unsourced_detail(review: answer_review.Review) -> str:
 
 
 def _figure_review_check(
-    trace: AgentTrace, metric: str, prompt: str, reviewer: answer_review.AnswerReviewer | None
+    trace: AgentTrace,
+    metric: str,
+    prompt: str,
+    reviewer: answer_review.AnswerReviewer | None,
+    *,
+    retry_sink: list[int] | None = None,
 ) -> Check:
     """A second model compares every figure of the answer with the tool outputs of the same run.
 
@@ -622,6 +642,8 @@ def _figure_review_check(
         )
     except Exception as exc:  # noqa: BLE001 - a reviewer failure is not evidence about the agent
         return Check(TIER_RESPONSE, metric, label, NOT_RUN, f"review did not run: {type(exc).__name__}: {exc}"[:400])
+    if retry_sink is not None:
+        retry_sink.append(int(getattr(review, "retry_count", 0) or 0))
     if review.status == answer_review.STATUS_NOT_RUN:
         return Check(TIER_RESPONSE, metric, label, NOT_RUN, f"review did not run: {review.detail}"[:400])
     if review.status == answer_review.STATUS_FAIL:
@@ -638,6 +660,7 @@ def _live_assertion_check(
     *,
     prompt: str = "",
     reviewer: answer_review.AnswerReviewer | None = None,
+    reviewer_retries: list[int] | None = None,
 ) -> Check:
     kind = str(assertion["type"])
     if kind == "tool_called":
@@ -660,7 +683,7 @@ def _live_assertion_check(
     if not trace.final_text.strip():
         return Check(TIER_RESPONSE, metric, kind, FAIL, "the agent returned no final text")
     if kind == "response_figures_reviewed":
-        return _figure_review_check(trace, metric, prompt, reviewer)
+        return _figure_review_check(trace, metric, prompt, reviewer, retry_sink=reviewer_retries)
     normalized = _normalize_text(trace.final_text)
 
     if kind == "response_mentions":
@@ -697,6 +720,8 @@ async def _run_agent_cases(
     agent: Any,
     cases: list[dict[str, Any]],
     on_progress: Callable[[int, int, str], None] | None = None,
+    *,
+    case_timeout_s: float = LIVE_CASE_TIMEOUT_S,
 ) -> tuple[dict[str, AgentTrace], str]:
     """Run every prompt in a fresh session. Stops at the first runtime error."""
     from google.adk.runners import InMemoryRunner
@@ -709,7 +734,9 @@ async def _run_agent_cases(
             on_progress(index, total, f"agent:{case['id']}")
         trace = AgentTrace()
         traces[case["id"]] = trace
-        try:
+        case_started = time.perf_counter()
+
+        async def _execute_case() -> None:
             runner = InMemoryRunner(agent=agent, app_name="fsi_eval")
             session = await runner.session_service.create_session(app_name="fsi_eval", user_id="eval")
             message = types.Content(role="user", parts=[types.Part(text=str(case["prompt"]))])
@@ -717,15 +744,50 @@ async def _run_agent_cases(
                 for call in event.get_function_calls():
                     trace.tool_calls.append({"name": call.name, "args": dict(call.args or {})})
                 for result in event.get_function_responses():
-                    trace.tool_results.append({"name": result.name, "response": dict(result.response or {})})
+                    resp_dict = dict(result.response or {})
+                    trace.tool_results.append({"name": result.name, "response": resp_dict})
+                    trace.tool_payload_bytes += len(
+                        json.dumps(resp_dict, ensure_ascii=False, default=str).encode("utf-8")
+                    )
+                usage_meta = None if getattr(event, "partial", False) else getattr(event, "usage_metadata", None)
+                if usage_meta is not None:
+                    trace.prompt_tokens += int(getattr(usage_meta, "prompt_token_count", None) or 0)
+                    trace.candidates_tokens += int(getattr(usage_meta, "candidates_token_count", None) or 0)
+                    trace.thoughts_tokens += int(getattr(usage_meta, "thoughts_token_count", None) or 0)
+                    trace.total_tokens += int(getattr(usage_meta, "total_token_count", None) or 0)
                 if event.is_final_response() and event.content and event.content.parts:
-                    text = "".join(part.text or "" for part in event.content.parts)
+                    text = "".join(
+                        part.text or "" for part in event.content.parts if not getattr(part, "thought", False)
+                    )
                     # An agent built with the chat-time review appends a note after its answer; the answer is graded.
                     if text.strip() and not answer_review.is_review_note(text):
                         trace.final_text = text
-        except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - any runtime failure stops the live run
-            trace.error = f"{type(exc).__name__}: {exc}"[:600]
-            return traces, f"live run stopped at case {case['id']}: {trace.error}"
+
+        with llm_retry.scoped_retry_counter() as retry_stats:
+            try:
+                await asyncio.wait_for(_execute_case(), timeout=case_timeout_s)
+            except asyncio.TimeoutError:
+                trace.error = f"TimeoutError: case {case['id']} exceeded {case_timeout_s:g}s"
+                return traces, f"live run stopped at case {case['id']}: {trace.error}"
+            except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - any runtime failure stops the live run
+                trace.error = f"{type(exc).__name__}: {exc}"[:600]
+                return traces, f"live run stopped at case {case['id']}: {trace.error}"
+            finally:
+                trace.retry_count = retry_stats.retries
+                trace.elapsed_ms = round((time.perf_counter() - case_started) * 1000.0, 1)
+                llm_retry.log_event(
+                    "eval_case_trace",
+                    case_id=case["id"],
+                    total_tokens=trace.total_tokens,
+                    prompt_tokens=trace.prompt_tokens,
+                    candidates_tokens=trace.candidates_tokens,
+                    thoughts_tokens=trace.thoughts_tokens,
+                    tool_payload_bytes=trace.tool_payload_bytes,
+                    retry_count=trace.retry_count,
+                    elapsed_ms=trace.elapsed_ms,
+                    tool_call_count=len(trace.tool_calls),
+                    error=trace.error,
+                )
     if on_progress is not None:
         on_progress(total, total, "grading")
     return traces, ""
@@ -771,6 +833,8 @@ class GeminiRubricJudge:
             or os.environ.get("GEMINI_MODEL", agent_module.DEFAULT_GEMINI_MODEL)
         )
         self._client = client
+        self.last_retry_count = 0
+        self.total_retries = 0
 
     def _get_client(self) -> Any:
         if self._client is None:
@@ -804,16 +868,30 @@ class GeminiRubricJudge:
             + f"\n\nAGENT RESPONSE:\n{response}\n\nRUBRIC LINES:\n"
             + "\n".join(f"{number}. {line}" for number, line in enumerate(rubric, start=1))
         )
-        result = self._get_client().models.generate_content(
-            model=self.model_name,
-            contents=contents,
-            config=types.GenerateContentConfig(
-                system_instruction=_JUDGE_SYSTEM,
-                response_mime_type="application/json",
-                response_json_schema=_JUDGE_SCHEMA,
-                temperature=0.0,
+        config = types.GenerateContentConfig(
+            system_instruction=_JUDGE_SYSTEM,
+            response_mime_type="application/json",
+            response_json_schema=_JUDGE_SCHEMA,
+            temperature=0.0,
+            http_options=types.HttpOptions(
+                timeout=60_000,
+                retry_options=types.HttpRetryOptions(attempts=1),
             ),
         )
+        stats = llm_retry.RetryStats()
+        try:
+            result, _ = llm_retry.call_with_retry(
+                lambda: self._get_client().models.generate_content(
+                    model=self.model_name,
+                    contents=contents,
+                    config=config,
+                ),
+                stats=stats,
+                logger_context={"caller": "rubric_judge", "model": self.model_name},
+            )
+        finally:
+            self.last_retry_count = stats.retries
+            self.total_retries += stats.retries
         verdicts = json.loads(result.text or "{}").get("verdicts", [])
         by_index = {int(item["index"]): item for item in verdicts}
         if sorted(by_index) != list(range(1, len(rubric) + 1)):
@@ -849,6 +927,7 @@ def _grade_case(
     live_block: str,
     judge_state: dict[str, str],
     reviewer: answer_review.AnswerReviewer | None = None,
+    reviewer_retries: list[int] | None = None,
 ) -> list[Check]:
     checks: list[Check] = []
     golden = (case.get("metadata") or {}).get("golden_call")
@@ -875,7 +954,16 @@ def _grade_case(
         elif kind == "golden_citations":
             checks.append(check_citations(golden_result, index, golden_error))
         elif live_ready and trace is not None:
-            checks.append(_live_assertion_check(assertion, trace, index, prompt=str(case["prompt"]), reviewer=reviewer))
+            checks.append(
+                _live_assertion_check(
+                    assertion,
+                    trace,
+                    index,
+                    prompt=str(case["prompt"]),
+                    reviewer=reviewer,
+                    reviewer_retries=reviewer_retries,
+                )
+            )
         else:
             tier = TIER_TRAJECTORY if kind in TRAJECTORY_ASSERTIONS else TIER_RESPONSE
             default_metric = "trajectory" if tier == TIER_TRAJECTORY else DEFAULT_METRICS.get(kind, "response")
@@ -1084,7 +1172,7 @@ def _run_eval(
             if judge is None:
                 judge = GeminiRubricJudge()
             if reviewer is None:
-                reviewer = answer_review.GeminiAnswerReviewer()
+                reviewer = answer_review.GeminiAnswerReviewer(timeout_s=LIVE_REVIEWER_TIMEOUT_S)
             agent_model = _model_label(agent.model)
             judge_model = judge.model_name
             reviewer_model = reviewer.model_name
@@ -1092,6 +1180,8 @@ def _run_eval(
         except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - setup failure leaves every live check not_run
             live_error = f"live evaluation could not start: {type(exc).__name__}: {exc}"[:600]
 
+    judge_retries_before = int(getattr(judge, "total_retries", 0) or 0) if judge is not None else 0
+    reviewer_retries: list[int] = []
     judge_state: dict[str, str] = {}
     case_reports: list[dict[str, Any]] = []
     all_checks: list[Check] = []
@@ -1106,6 +1196,7 @@ def _run_eval(
             live_block=live_error,
             judge_state=judge_state,
             reviewer=reviewer,
+            reviewer_retries=reviewer_retries,
         )
         all_checks.extend(checks)
         mandatory = [check for check in checks if check.mandatory]
@@ -1128,12 +1219,42 @@ def _run_eval(
                 "tiers": tiers,
                 "checks": [asdict(check) for check in checks],
                 "trace": (
-                    {"tool_calls": trace.tool_calls, "final_text": trace.final_text[:6000], "error": trace.error}
+                    {
+                        "tool_calls": trace.tool_calls,
+                        "final_text": trace.final_text[:6000],
+                        "error": trace.error,
+                        "prompt_tokens": trace.prompt_tokens,
+                        "candidates_tokens": trace.candidates_tokens,
+                        "thoughts_tokens": trace.thoughts_tokens,
+                        "total_tokens": trace.total_tokens,
+                        "tool_payload_bytes": trace.tool_payload_bytes,
+                        "retry_count": trace.retry_count,
+                        "elapsed_ms": trace.elapsed_ms,
+                        "rule1_prose_math_flags": list(trace.rule1_prose_math_flags),
+                        "rule1_nudged": trace.rule1_nudged,
+                    }
                     if trace is not None
                     else None
                 ),
             }
         )
+
+    ran_traces = [traces[case["id"]] for case in selected if case["id"] in traces]
+    if ran_traces:
+        total_tokens = sum(t.total_tokens for t in ran_traces)
+        mean_tokens = round(total_tokens / len(ran_traces), 1)
+        sorted_ms = sorted(t.elapsed_ms for t in ran_traces)
+        p95_idx = max(0, math.ceil(0.95 * len(sorted_ms)) - 1)
+        p95_elapsed_ms = round(sorted_ms[p95_idx], 1)
+        judge_retries = (int(getattr(judge, "total_retries", 0) or 0) - judge_retries_before) if judge is not None else 0
+        total_retries = sum(t.retry_count for t in ran_traces) + sum(reviewer_retries) + judge_retries
+        rule1_flagged_cases = sum(1 for t in ran_traces if t.rule1_prose_math_flags)
+    else:
+        total_tokens = 0
+        mean_tokens = 0.0
+        p95_elapsed_ms = 0.0
+        total_retries = 0
+        rule1_flagged_cases = 0
 
     gate_results = evaluate_gates(all_checks, thresholds)
     verdict = decide_verdict(mode, gate_results, all_checks, partial_suite=case_ids is not None)
@@ -1148,6 +1269,13 @@ def _run_eval(
         "judge_model": judge_model,
         "reviewer_model": reviewer_model,
         "live_error": live_error or judge_state.get("error", ""),
+        "telemetry": {
+            "total_tokens": total_tokens,
+            "mean_tokens": mean_tokens,
+            "p95_elapsed_ms": p95_elapsed_ms,
+            "total_retries": total_retries,
+            "rule1_flagged_cases": rule1_flagged_cases,
+        },
         "dataset": {
             "dataset_id": dataset["metadata"]["dataset_id"],
             "dataset_sha256": fsi_engine.dataset_fingerprint(dataset),

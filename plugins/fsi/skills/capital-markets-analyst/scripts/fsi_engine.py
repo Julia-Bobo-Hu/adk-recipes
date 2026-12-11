@@ -869,12 +869,12 @@ def _format_graph_edge(
     edge: dict[str, Any],
     companies: dict[str, Any],
     *,
-    hop_order: int,
+    hop_order: int | None = None,
     source_posture: str,
 ) -> dict[str, Any]:
     doc_ticker = edge["doc_id"].split("-")[0]
     sha256 = companies.get(doc_ticker, {}).get("excerpt_sha256", "")
-    return {
+    formatted: dict[str, Any] = {
         "edge_id": edge["edge_id"],
         "src": edge["src"],
         "src_name": companies[edge["src"]]["name"],
@@ -883,16 +883,18 @@ def _format_graph_edge(
         "relationship": edge["relationship"],
         "revenue_share_pct": edge.get("revenue_share_pct"),
         "share_note": edge.get("share_note", ""),
-        "hop_order": hop_order,
-        "provenance": {
-            "doc_id": edge["doc_id"],
-            "sha256": sha256,
-            "filing_section": edge["section"],
-            "verbatim_quote": edge["verbatim_quote"],
-            "source_posture": source_posture,
-            **filing_link(companies.get(doc_ticker)),
-        },
     }
+    if hop_order is not None:
+        formatted["hop_order"] = hop_order
+    formatted["provenance"] = {
+        "doc_id": edge["doc_id"],
+        "sha256": sha256,
+        "filing_section": edge["section"],
+        "verbatim_quote": edge["verbatim_quote"],
+        "source_posture": source_posture,
+        **filing_link(companies.get(doc_ticker)),
+    }
+    return formatted
 
 
 def generate_bigquery_graph_sql(
@@ -1114,7 +1116,7 @@ def analyze_book(
     book = data["books"][book_id]
     tickers: list[str] = book["tickers"]
 
-    # Compute shocks across all 16 companies so upstream 2nd/3rd-order suppliers outside
+    # Compute shocks across all bundled companies so upstream 2nd/3rd-order suppliers outside
     # the immediate portfolio subset also carry exact Decimal metrics.
     all_company_results: dict[str, dict[str, Any]] = {
         ticker: compute_company_shock(comp, rate_dec, oil_dec, source_posture=posture)

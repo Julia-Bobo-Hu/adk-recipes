@@ -252,3 +252,68 @@ def test_a_reviewer_that_breaks_leaves_the_answer_and_says_the_review_did_not_ru
     texts = _chat(RecordingReviewer(RuntimeError("quota exceeded")), QUESTION)
     assert texts[0] == ANSWER
     assert "did not run" in texts[1] and "quota exceeded" in texts[1] and "were not reviewed" in texts[1]
+
+
+def test_reviewer_timeout_retry_usage_and_fail_fast(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import llm_retry
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(llm_retry.time, "sleep", sleeps.append)
+
+    class _SequenceClient:
+        def __init__(self, outcomes: list[Any]) -> None:
+            self._outcomes = list(outcomes)
+            self.requests: list[dict[str, Any]] = []
+            self.models = self
+
+        def generate_content(self, **request: Any) -> Any:
+            self.requests.append(request)
+            outcome = self._outcomes.pop(0) if len(self._outcomes) > 1 else self._outcomes[0]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+    turn = {
+        "question": QUESTION,
+        "tool_calls": [{"name": "get_reported_financials", "args": {"params": {"tickers": ["DAL"]}}}],
+        "tool_results": [{"name": "get_reported_financials", "response": {"status": "ok", "revenue": "63364"}}],
+        "answer": ANSWER,
+    }
+
+    # Default chat timeout is 30 s; live eval can pass 120 s. Transient 429 retries once and captures usage.
+    usage = SimpleNamespace(
+        prompt_token_count=40, candidates_token_count=12, thoughts_token_count=4, total_token_count=56
+    )
+    client_retry = _SequenceClient([RuntimeError("429 quota"), SimpleNamespace(text=_reply("pass"), usage_metadata=usage)])
+    reviewer_120 = answer_review.GeminiAnswerReviewer(client=client_retry, timeout_s=120.0)
+    review = reviewer_120.review(**turn)
+    assert review.status == "pass"
+    assert review.retry_count == 1
+    assert review.usage == {
+        "prompt_token_count": 40,
+        "candidates_token_count": 12,
+        "thoughts_token_count": 4,
+        "total_token_count": 56,
+    }
+    assert len(client_retry.requests) == 2
+    assert len(sleeps) == 1
+    http_opts = client_retry.requests[0]["config"].http_options
+    assert http_opts.timeout == 120_000 and http_opts.retry_options.attempts == 1
+
+    # Default 30 s timeout and exhausted transient failure records retry_count == 1 on not_run.
+    sleeps.clear()
+    client_exhaust = _SequenceClient([RuntimeError("503 unavailable"), RuntimeError("503 unavailable")])
+    reviewer_30 = answer_review.GeminiAnswerReviewer(client=client_exhaust)
+    exhausted = reviewer_30.review(**turn)
+    assert exhausted.status == "not_run" and exhausted.retry_count == 1
+    assert client_exhaust.requests[0]["config"].http_options.timeout == 30_000
+    assert len(client_exhaust.requests) == 2
+
+    # Permanent errors fail fast with 0 retries.
+    sleeps.clear()
+    for err in (RuntimeError("model unavailable"), RuntimeError("403 permission denied")):
+        client_perm = _SequenceClient([err])
+        res = answer_review.GeminiAnswerReviewer(client=client_perm).review(**turn)
+        assert res.status == "not_run" and res.retry_count == 0
+        assert len(client_perm.requests) == 1
+    assert sleeps == []

@@ -105,10 +105,11 @@ def test_ask_model_returns_the_reply_without_the_model_thoughts(no_sleep: list[f
     assert call["model"] == "some-model" and call["contents"] == "Question?"
     assert call["config"].tools is None
     assert call["config"].temperature == 0
-    # Each attempt carries a time limit, in milliseconds.
-    assert call["config"].http_options.timeout == ask.DEFAULT_TIMEOUT_S * 1000
-    assert ask.ask_model(client, "some-model", "Question?", search=False, timeout_s=45)["error"] == ""
-    assert client.calls[1]["config"].http_options.timeout == 45_000
+    # Each attempt carries a time limit, in milliseconds (clamped to 45 s per bare-model attempt).
+    assert call["config"].http_options.timeout == min(ask.DEFAULT_TIMEOUT_S, 45) * 1000
+    assert call["config"].http_options.retry_options.attempts == 1
+    assert ask.ask_model(client, "some-model", "Question?", search=False, timeout_s=30)["error"] == ""
+    assert client.calls[1]["config"].http_options.timeout == 30_000
     assert not no_sleep
 
 
@@ -133,16 +134,27 @@ def test_ask_model_tries_again_after_a_failure(no_sleep: list[float]) -> None:
     client = FakeClient(RuntimeError("429 quota"), RuntimeError("503 unavailable"), _response("FINAL: 1"))
     row = ask.ask_model(client, "some-model", "Question?", search=False)
     assert row["answer"] == "FINAL: 1" and row["attempts"] == 3 and row["error"] == ""
-    assert no_sleep == list(ask.BACKOFF_SECONDS[:2])
+    assert len(no_sleep) == 2
+    assert 0.0 <= no_sleep[0] <= 1.0 and 0.0 <= no_sleep[1] <= 2.0
 
 
 def test_ask_model_never_raises_and_records_the_last_failure(no_sleep: list[float]) -> None:
+    # Permanent errors fail fast without retrying.
     client = FakeClient(RuntimeError("permission denied on project"))
     row = ask.ask_model(client, "some-model", "Question?", search=False)
-    assert row["answer"] == "" and row["attempts"] == ask.ATTEMPTS
+    assert row["answer"] == "" and row["attempts"] == 1
     assert row["error"] == "RuntimeError: permission denied on project"
-    assert len(client.calls) == ask.ATTEMPTS
-    assert no_sleep == list(ask.BACKOFF_SECONDS)
+    assert len(client.calls) == 1
+    assert no_sleep == []
+
+    # Transient errors retry up to ATTEMPTS and record the final failure.
+    transient = FakeClient(RuntimeError("503 unavailable"))
+    row_t = ask.ask_model(transient, "some-model", "Question?", search=False)
+    assert row_t["answer"] == "" and row_t["attempts"] == ask.ATTEMPTS
+    assert row_t["error"] == "RuntimeError: 503 unavailable"
+    assert len(transient.calls) == ask.ATTEMPTS
+    assert len(no_sleep) == ask.ATTEMPTS - 1
+    assert sum(no_sleep) <= 7.0
 
 
 def test_an_empty_reply_is_stored_as_an_empty_answer(no_sleep: list[float]) -> None:
@@ -234,6 +246,101 @@ def test_the_agent_run_stores_the_final_text_the_tool_calls_and_any_failure(tmp_
     # Every question ran in a session of its own, and the run left the SEC lookup switch as it found it.
     assert _FakeRunner.sessions == 3
     assert ask.os.environ[sec_lookup.LIVE_LOOKUP_ENV] == "true"
+    assert rows["Q1"]["usage"] == {
+        "prompt_token_count": 0,
+        "candidates_token_count": 0,
+        "thoughts_token_count": 0,
+        "total_token_count": 0,
+    }
+    assert rows["Q1"]["tool_payload_bytes"] == 0
+    assert rows["Q1"]["retry_count"] == 0
+    assert rows["Q1"]["rule1_prose_math_flags"] == []
+    assert rows["Q1"]["rule1_nudged"] is False
+
+
+def test_the_agent_run_records_telemetry_and_strips_thought_parts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from google.adk import runners  # noqa: PLC0415
+
+    from scripts import llm_retry  # noqa: PLC0415
+
+    class _TelemetryEvent:
+        def __init__(
+            self,
+            *,
+            parts: list[Any] | None = None,
+            final: bool = False,
+            partial: bool = False,
+            calls: tuple[str, ...] = (),
+            responses: tuple[tuple[str, dict[str, Any]], ...] = (),
+            usage: Any = None,
+        ) -> None:
+            self.content = SimpleNamespace(parts=parts) if parts is not None else None
+            self._final = final
+            self.partial = partial
+            self._calls = calls
+            self._responses = responses
+            self.usage_metadata = usage
+
+        def get_function_calls(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(name=name) for name in self._calls]
+
+        def get_function_responses(self) -> list[SimpleNamespace]:
+            return [SimpleNamespace(name=name, response=resp) for name, resp in self._responses]
+
+        def is_final_response(self) -> bool:
+            return self._final
+
+    class _TelemetryRunner:
+        def __init__(self, agent: Any, app_name: str) -> None:
+            self.session_service = SimpleNamespace(create_session=self._create_session)
+
+        async def _create_session(self, app_name: str, user_id: str) -> SimpleNamespace:
+            return SimpleNamespace(id="s-telemetry")
+
+        async def run_async(self, user_id: str, session_id: str, new_message: Any) -> Any:
+            active = llm_retry._ACTIVE_RETRY_STATS.get()
+            if active is not None:
+                active.retries += 2
+            # Partial event usage must be ignored so streaming tokens are never double-counted.
+            yield _TelemetryEvent(
+                partial=True,
+                usage=SimpleNamespace(prompt_token_count=999, candidates_token_count=999, thoughts_token_count=999, total_token_count=999),
+            )
+            yield _TelemetryEvent(
+                calls=("get_reported_financials",),
+                responses=(("get_reported_financials", {"status": "ok", "revenue": "63364"}),),
+                usage=SimpleNamespace(prompt_token_count=100, candidates_token_count=20, thoughts_token_count=5, total_token_count=125),
+            )
+            yield _TelemetryEvent(
+                parts=[
+                    SimpleNamespace(text="internal chain of thought", thought=True),
+                    SimpleNamespace(text="FINAL: 63364", thought=False),
+                ],
+                final=True,
+                usage=SimpleNamespace(prompt_token_count=150, candidates_token_count=30, thoughts_token_count=10, total_token_count=190),
+            )
+
+    monkeypatch.setattr(runners, "InMemoryRunner", _TelemetryRunner)
+    out = tmp_path / "telemetry.jsonl"
+    args = argparse.Namespace(system=ask.SYSTEM_PLUGIN_AGENT, model="some-model", workers=1, timeout=5)
+    asyncio.run(ask._run_plugin_agent(args, [{"id": "T1", "prompt": "Revenue?"}], ask.Sink(out)))  # noqa: SLF001
+
+    rows = _read_rows(out)
+    assert len(rows) == 1
+    row = rows[0]
+    assert row["answer"] == "FINAL: 63364"
+    assert "internal chain" not in row["answer"]
+    assert row["usage"] == {
+        "prompt_token_count": 250,
+        "candidates_token_count": 50,
+        "thoughts_token_count": 15,
+        "total_token_count": 315,
+    }
+    assert row["tool_payload_bytes"] == len(json.dumps({"status": "ok", "revenue": "63364"}).encode("utf-8"))
+    assert row["retry_count"] == 2
+    assert row["rule1_prose_math_flags"] == [] and row["rule1_nudged"] is False
 
 
 # --------------------------------------------------------------------------- command line

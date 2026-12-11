@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import os
 import re
 from typing import Any, Protocol
+
+from scripts import llm_retry
 
 STATUS_PASS = "pass"
 STATUS_FAIL = "fail"
@@ -96,6 +98,8 @@ class Review:
     problems: tuple[dict[str, str], ...] = ()
     detail: str = ""
     unsourced: tuple[dict[str, str], ...] = ()
+    usage: dict[str, int | None] = field(default_factory=dict, hash=False)
+    retry_count: int = 0
 
 
 class AnswerReviewer(Protocol):
@@ -150,9 +154,16 @@ def review_request(
 class GeminiAnswerReviewer:
     """Reviewer: one structured-output Gemini call per answer through ``google-genai`` on Vertex AI."""
 
-    def __init__(self, model: str | None = None, client: Any | None = None) -> None:
+    def __init__(
+        self,
+        model: str | None = None,
+        client: Any | None = None,
+        *,
+        timeout_s: float = 30.0,
+    ) -> None:
         self.model_name = model or os.environ.get(REVIEWER_MODEL_ENV, "").strip() or DEFAULT_REVIEWER_MODEL
         self._client = client
+        self.timeout_s = float(timeout_s)
 
     def _get_client(self) -> Any:
         if self._client is None:
@@ -174,19 +185,43 @@ class GeminiAnswerReviewer:
         answer: str,
     ) -> Review:
         """Ask the model for a verdict. Any failure, including malformed output, is ``not_run``."""
+        stats = llm_retry.RetryStats()
         try:
             from google.genai import types
 
-            result = self._get_client().models.generate_content(
-                model=self.model_name,
-                contents=review_request(question, tool_calls, tool_results, answer),
-                config=types.GenerateContentConfig(
-                    system_instruction=REVIEW_SYSTEM,
-                    response_mime_type="application/json",
-                    response_json_schema=REVIEW_SCHEMA,
-                    temperature=0.0,
+            config = types.GenerateContentConfig(
+                system_instruction=REVIEW_SYSTEM,
+                response_mime_type="application/json",
+                response_json_schema=REVIEW_SCHEMA,
+                temperature=0.0,
+                http_options=types.HttpOptions(
+                    timeout=int(self.timeout_s * 1000),
+                    retry_options=types.HttpRetryOptions(attempts=1),
                 ),
             )
+            payload = review_request(question, tool_calls, tool_results, answer)
+            result, _ = llm_retry.call_with_retry(
+                lambda: self._get_client().models.generate_content(
+                    model=self.model_name,
+                    contents=payload,
+                    config=config,
+                ),
+                max_attempts=2,
+                max_timeout_attempts=2,
+                max_total_sleep_s=3.0,
+                stats=stats,
+                logger_context={"caller": "answer_reviewer", "model": self.model_name},
+            )
+            usage_meta = getattr(result, "usage_metadata", None)
+            usage: dict[str, int | None] = {}
+            if usage_meta is not None:
+                for key in (
+                    "prompt_token_count",
+                    "candidates_token_count",
+                    "thoughts_token_count",
+                    "total_token_count",
+                ):
+                    usage[key] = getattr(usage_meta, key, None)
             parsed = json.loads(result.text or "")
             verdict = parsed["verdict"]
             problems = tuple(
@@ -200,10 +235,15 @@ class GeminiAnswerReviewer:
             if verdict not in (STATUS_PASS, STATUS_FAIL):
                 raise ValueError(f"unknown verdict {verdict!r}")
         except Exception as exc:  # noqa: BLE001 - a reviewer failure is not evidence about the answer
-            return Review(STATUS_NOT_RUN, self.model_name, detail=f"{type(exc).__name__}: {exc}"[:300])
+            return Review(
+                STATUS_NOT_RUN,
+                self.model_name,
+                detail=f"{type(exc).__name__}: {exc}"[:300],
+                retry_count=stats.retries,
+            )
         # A listed problem always fails the review, whatever verdict came with it.
         status = STATUS_FAIL if problems or verdict == STATUS_FAIL else STATUS_PASS
-        return Review(status, self.model_name, problems, unsourced=unsourced)
+        return Review(status, self.model_name, problems, unsourced=unsourced, usage=usage, retry_count=stats.retries)
 
 
 def _unsourced_lines(review: Review) -> list[str]:

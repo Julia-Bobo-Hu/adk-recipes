@@ -1323,3 +1323,102 @@ def test_pasted_passage_in_the_opposite_direction_carries_a_warning() -> None:
     assert both["direction_warning"] is True and both["extrapolation_warning"] is True and len(both["notes"]) == 2
     fair_value = fsi_engine.scale_disclosed_sensitivity(scenario_shock="-25", income_statement_comparable=False, **arguments)
     assert fair_value["direction_warning"] is False and fair_value["non_comparable_warning"] is True
+
+
+def test_shock_tool_omits_bigquery_gql_while_engine_retains_it() -> None:
+    """The LLM tool strips unused BigQuery DDL boilerplate while analyze_book keeps it for the workstation UI."""
+    from scripts import tools
+
+    engine_res = fsi_engine.analyze_book("next27_flagship", rate_bps="25", oil_pct="0")
+    assert "bigquery_gql" in engine_res["contagion_graph"]
+    assert "CREATE OR REPLACE PROPERTY GRAPH" in engine_res["contagion_graph"]["bigquery_gql"]
+
+    tool_res = tools.call_tool(
+        "run_portfolio_shock_analysis",
+        {"book_id": "next27_flagship", "rate_bps": "25", "oil_pct": "0"},
+    )
+    assert tool_res["status"] == "ok"
+    assert "bigquery_gql" not in tool_res["contagion_graph"]
+    assert tool_res["contagion_graph"]["summary"] == engine_res["contagion_graph"]["summary"]
+
+
+def test_batched_lookup_statutory_filing_facts_and_section_projection() -> None:
+    """Covers single, batch, ALL, section/factor filtering, incident links without hop_order, and invalid inputs."""
+    from scripts import tools
+
+    assert not hasattr(edgar_xbrl_mcp, "TOOL_REGISTRY")
+    defn = tools.tool_definitions()["lookup_statutory_filing_facts"]
+    assert defn["annotations"]["openWorldHint"] is False
+
+    # Single-ticker default includes all sections plus incident supply-chain links (without synthetic hop_order).
+    single = tools.call_tool("lookup_statutory_filing_facts", {"ticker": "swks"})
+    assert single["status"] == "ok" and single["ticker"] == "SWKS"
+    assert {"xbrl", "xbrl_sources", "filing", "sensitivities", "supply_chain_links", "supply_chain_link_count"} <= set(single)
+    assert single["supply_chain_link_count"] == len(single["supply_chain_links"]) >= 1
+    assert all("hop_order" not in link for link in single["supply_chain_links"])
+
+    # Single-ticker with sections=["supply_chain_links"] preserves base metadata.
+    single_links = tools.call_tool(
+        "lookup_statutory_filing_facts",
+        {"ticker": "SWKS", "sections": ["supply_chain_links"]},
+    )
+    assert single_links["status"] == "ok" and single_links["ticker"] == "SWKS"
+    assert "filing_doc_id" in single_links and "excerpt_sha256" in single_links
+    assert "xbrl" not in single_links and "sensitivities" not in single_links
+    assert single_links["supply_chain_link_count"] >= 1
+
+    # Single-ticker factor="interest_rate" retains dataset key "rate" and omits "oil".
+    single_rate = tools.call_tool(
+        "lookup_statutory_filing_facts",
+        {"ticker": "DAL", "factor": "interest_rate", "sections": ["sensitivities"]},
+    )
+    assert single_rate["status"] == "ok"
+    assert set(single_rate["sensitivities"]) == {"rate"} and single_rate["sensitivities"]["rate"]
+    assert "xbrl" not in single_rate and "supply_chain_links" not in single_rate
+
+    # Batch ALL with supply_chain_links returns all 12 dataset edges, empty companies list, no hop_order.
+    all_links = tools.call_tool(
+        "lookup_statutory_filing_facts",
+        {"tickers": ["all"], "sections": ["supply_chain_links"]},
+    )
+    assert all_links["status"] == "ok"
+    assert all_links["companies"] == [] and all_links["not_in_coverage"] == []
+    assert all_links["supply_chain_link_count"] == 12 and len(all_links["supply_chain_links"]) == 12
+    assert all("hop_order" not in link for link in all_links["supply_chain_links"])
+
+    # Batch subset with mixed coverage + sections=["xbrl"] returns xbrl & xbrl_sources and ignores factor.
+    batch_xbrl = tools.call_tool(
+        "lookup_statutory_filing_facts",
+        {"tickers": ["NVDA", "DAL", "TSLA"], "factor": "commodity_oil", "sections": ["xbrl"]},
+    )
+    assert batch_xbrl["status"] == "ok"
+    assert [c["ticker"] for c in batch_xbrl["companies"]] == ["NVDA", "DAL"]
+    assert batch_xbrl["not_in_coverage"] == ["TSLA"] and "NVDA" in batch_xbrl["covered_tickers"]
+    for comp in batch_xbrl["companies"]:
+        assert "xbrl" in comp and "xbrl_sources" in comp
+        assert "filing" not in comp and "sensitivities" not in comp
+    assert "supply_chain_links" not in batch_xbrl
+
+    # Batch subset with factor="commodity_oil" and sensitivities retains "oil" key only.
+    batch_oil = tools.call_tool(
+        "lookup_statutory_filing_facts",
+        {"tickers": ["DAL", "UAL"], "factor": "commodity_oil", "sections": ["sensitivities"]},
+    )
+    assert batch_oil["status"] == "ok"
+    for comp in batch_oil["companies"]:
+        assert set(comp["sensitivities"]) == {"oil"} and comp["sensitivities"]["oil"]
+
+    # Negative validation cases fail closed.
+    for bad_args, expected_code in (
+        ({}, "invalid_input"),
+        ({"ticker": "NVDA", "tickers": ["DAL"]}, "invalid_input"),
+        ({"tickers": ["ALL", "NVDA"]}, "invalid_input"),
+        ({"tickers": [f"T{i}" for i in range(21)]}, "invalid_input"),
+        ({"ticker": "NVDA", "factor": "inflation"}, "invalid_input"),
+        ({"ticker": "NVDA", "sections": ["unknown_sec"]}, "invalid_input"),
+        ({"ticker": "NVDA", "sections": [""]}, "invalid_input"),
+        ({"tickers": ["TSLA", "NFLX"]}, "not_in_coverage"),
+        ({"tickers": ["TSLA"], "sections": ["supply_chain_links"]}, "not_in_coverage"),
+    ):
+        err = tools.call_tool("lookup_statutory_filing_facts", bad_args)
+        assert (err["status"], err["error_code"]) == ("error", expected_code), bad_args

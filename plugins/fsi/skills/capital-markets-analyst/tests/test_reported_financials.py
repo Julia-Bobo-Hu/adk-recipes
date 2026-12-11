@@ -293,9 +293,13 @@ def test_tool_returns_figures_sources_comparison_and_structured_refusals(sealed:
 
     for bad, code in (
         ({"tickers": []}, "invalid_input"),
-        ({"tickers": ["A", "B", "C", "D", "E", "F", "G"]}, "invalid_input"),
+        ({"tickers": [f"T{i}" for i in range(21)]}, "invalid_input"),
         ({"tickers": ["AAPL"], "fiscal_years": 0}, "invalid_input"),
         ({"tickers": ["AAPL"], "fiscal_years": 4}, "invalid_input"),
+        ({"tickers": ["AAPL"], "fiscal_years": True}, "invalid_input"),
+        ({"tickers": ["AAPL"], "fiscal_years": False}, "invalid_input"),
+        ({"tickers": ["AAPL"], "fields": [""]}, "invalid_input"),
+        ({"tickers": ["AAPL"], "fields": ["not_a_real_field"]}, "invalid_input"),
         ({"tickers": ["TSLA"]}, "not_available"),
     ):
         error = tools.call_tool("get_reported_financials", bad)
@@ -434,3 +438,213 @@ def test_a_growth_rate_is_not_reported_across_a_sign_change_or_on_a_base_too_sma
         assert metric not in intel["computed"] and "not meaningful" in intel["not_computed"][metric]
     assert intel["computed"]["revenue_growth_pct"] == "-2.08" and intel["computed"]["net_income_change"] == "-20445"
     assert bundled("NVDA", 2024)["computed"]["operating_income_growth_pct"] == "680.59"
+
+
+def test_fields_filtering_provenance_legends_and_canonical_comparison(sealed: Path) -> None:
+    """Field filtering compacts payloads while preserving tags/filings for computed inputs and canonical columns."""
+    assert rf.validate_fields([]) == set()
+    assert rf.validate_fields([" Revenue ", "OPERATING_MARGIN_PCT", "revenue"]) == {"revenue", "operating_margin_pct"}
+    with pytest.raises(ValueError, match="Empty field name"):
+        rf.validate_fields([""])
+    with pytest.raises(ValueError, match="Unknown field"):
+        rf.validate_fields(["revenue", "bogus_metric"])
+
+    # Computed-only request keeps reported={}, not_tagged=[], and preserves tags/filings of inputs (including prior year).
+    res_growth = tools.call_tool(
+        "get_reported_financials",
+        {"tickers": ["AAPL", "DAL"], "fiscal_years": 1, "fields": ["revenue_growth_pct", "gross_margin_pct"]},
+    )
+    assert res_growth["status"] == "ok"
+    assert res_growth["line_items"] == {}
+    assert set(res_growth["computed_metrics"]) == {"revenue_growth_pct", "gross_margin_pct"}
+
+    aapl = res_growth["companies"][0]
+    aapl_y0 = aapl["fiscal_years"][0]
+    assert aapl_y0["reported"] == {} and aapl_y0["not_tagged"] == []
+    assert set(aapl_y0["computed"]) == {"revenue_growth_pct", "gross_margin_pct"}
+    assert set(aapl["tags"]) == {"revenue", "gross_profit"}
+    assert aapl["filings"]  # Form 10-K provenance preserved even with computed-only fields
+
+    # Failed computed metric (DAL has no gross_profit) must NOT cite unrequested input tags/filings.
+    res_dal_only = tools.call_tool(
+        "get_reported_financials",
+        {"tickers": ["DAL"], "fiscal_years": 1, "fields": ["gross_margin_pct"]},
+    )
+    dal = res_dal_only["companies"][0]
+    assert dal["fiscal_years"][0]["computed"] == {}
+    assert "gross_margin_pct" in dal["fiscal_years"][0]["not_computed"]
+    assert dal["tags"] == {} and dal["filings"] == {}
+
+    # Non-default fields appear in canonical order in comparison.rows, with None for untagged issuers.
+    comp_res = tools.call_tool(
+        "get_reported_financials",
+        {"tickers": ["NVDA", "DAL"], "fiscal_years": 1, "fields": ["rd_pct_of_revenue", "research_and_development"]},
+    )
+    assert set(comp_res["line_items"]) == {"research_and_development"}
+    assert set(comp_res["computed_metrics"]) == {"rd_pct_of_revenue"}
+    row_nvda, row_dal = comp_res["comparison"]["rows"]
+    assert list(row_nvda.keys()) == ["ticker", "name", "fiscal_year", "period_end", "research_and_development", "rd_pct_of_revenue"]
+    assert row_nvda["research_and_development"] is not None and row_nvda["rd_pct_of_revenue"] is not None
+    assert row_dal["research_and_development"] is None and row_dal["rd_pct_of_revenue"] is None
+
+
+def test_decoupled_caps_auto_compaction_hoisted_bundle_and_live_sec_limit(
+    sealed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Query cap is 20 (auto-compacting >6), workbook/LTM stay 6, load_bundle hoists once, live SEC caps at 6."""
+    assert tools.MAX_REPORTED_QUERY_TICKERS == 20
+    assert tools.MAX_WORKBOOK_TICKERS == 6
+    assert tools.MAX_REPORTED_TICKERS == tools.MAX_WORKBOOK_TICKERS == 6
+    assert tools.MAX_LIVE_SEC_FETCHES_PER_CALL == 6
+
+    all_twenty = sorted(rf.load_bundle()["companies"])
+    assert len(all_twenty) == 20
+
+    # Hoisted bundle load: 10-ticker call reads reported_financials.json exactly once.
+    load_calls = {"n": 0}
+    orig_load = rf.load_bundle
+
+    def counting_load(path: Path | None = None) -> dict[str, Any]:
+        load_calls["n"] += 1
+        return orig_load(path)
+
+    monkeypatch.setattr(rf, "load_bundle", counting_load)
+
+    # >6 tickers with fiscal_years=None and empty fields auto-compacts to 1 year and omits comparison.
+    ten = tools.call_tool("get_reported_financials", {"tickers": all_twenty[:10]})
+    assert ten["status"] == "ok" and len(ten["companies"]) == 10
+    assert load_calls["n"] == 1
+    assert all(len(c["fiscal_years"]) == 1 for c in ten["companies"])
+    assert "comparison" not in ten
+
+    # >6 tickers WITH fields retains comparison dict with scoped columns.
+    twenty_filtered = tools.call_tool(
+        "get_reported_financials",
+        {"tickers": all_twenty, "fields": ["revenue", "operating_margin_pct"]},
+    )
+    assert twenty_filtered["status"] == "ok" and len(twenty_filtered["companies"]) == 20
+    assert isinstance(twenty_filtered["comparison"], dict)
+    assert len(twenty_filtered["comparison"]["rows"]) == 20
+    assert len(json.dumps(twenty_filtered)) < 28_000
+
+    # Workbook and LTM caps remain 6 tickers.
+    seven = all_twenty[:7]
+    wb_err = tools.call_tool("export_reported_workbook", {"tickers": seven})
+    assert (wb_err["status"], wb_err["error_code"]) == ("error", "invalid_input")
+    ltm_err = tools.call_tool("get_ltm_financials", {"tickers": seven})
+    assert (ltm_err["status"], ltm_err["error_code"]) == ("error", "invalid_input")
+
+    # When live lookups are OFF, >6 uncached tickers all return live_lookup_disabled (not live_fetch_limit_exceeded).
+    monkeypatch.setenv(sec_lookup.LIVE_LOOKUP_ENV, "false")
+    off_res = tools.call_tool(
+        "get_reported_financials",
+        {"tickers": ["AAPL", "ZZAA", "ZZBB", "ZZCC", "ZZDD", "ZZEE", "ZZFF", "ZZGG"]},
+    )
+    assert {e["reason"] for e in off_res["not_available"]} == {sec_lookup.REASON_LIVE_OFF}
+
+    # When live lookups are ON, up to 6 live attempts (including failed ones) run; overflow gets live_fetch_limit_exceeded,
+    # while bundled tickers later in the list still succeed without burning the live budget.
+    monkeypatch.setenv(sec_lookup.LIVE_LOOKUP_ENV, "true")
+    live_calls: list[str] = []
+
+    def fake_lookup(
+        symbol: str, *, fetch: Any = None, live: bool | None = None, now: Any = None, bundle: Any = None
+    ) -> tuple[dict[str, Any], str]:
+        bundled = rf.bundled_record(symbol, bundle=bundle)
+        if bundled is not None:
+            return bundled, sec_lookup.ORIGIN_BUNDLED
+        if not live:
+            raise sec_lookup.LookupUnavailable(sec_lookup.REASON_LIVE_OFF, "off")
+        live_calls.append(symbol)
+        if symbol.startswith("BAD"):
+            raise sec_lookup.LookupUnavailable(sec_lookup.REASON_UNKNOWN_TICKER, f"{symbol} unknown")
+        return sample_record(ticker=symbol), sec_lookup.ORIGIN_LIVE
+
+    monkeypatch.setattr(sec_lookup, "lookup", fake_lookup)
+    mix = ["LIVEA", "BAD1", "LIVEB", "BAD2", "LIVEC", "LIVED", "OVER1", "OVER2", "MSFT"]
+    live_res = tools.call_tool("get_reported_financials", {"tickers": mix, "fiscal_years": 1})
+    assert live_res["status"] == "ok"
+    assert live_calls == ["LIVEA", "BAD1", "LIVEB", "BAD2", "LIVEC", "LIVED"]
+    assert [c["ticker"] for c in live_res["companies"]] == ["LIVEA", "LIVEB", "LIVEC", "LIVED", "MSFT"]
+    reasons_by_ticker = {e["ticker"]: e["reason"] for e in live_res["not_available"]}
+    assert reasons_by_ticker == {
+        "BAD1": sec_lookup.REASON_UNKNOWN_TICKER,
+        "BAD2": sec_lookup.REASON_UNKNOWN_TICKER,
+        "OVER1": "live_fetch_limit_exceeded",
+        "OVER2": "live_fetch_limit_exceeded",
+    }
+
+
+def test_gzip_bomb_rejected_and_shared_bulkhead_coalesces_cold_misses(
+    sealed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Streaming decompression rejects oversized gzip payloads, and bulkhead serializes/coalesces SEC parses."""
+    import gzip
+    import threading
+    import time
+
+    from scripts import ltm_financials
+
+    # Gzip bomb: 200 KB of zeros compresses to < 1 KB, must be rejected under limit=4096.
+    bomb = gzip.compress(b"0" * 200_000)
+    assert len(bomb) < 1024
+    with pytest.raises(OSError, match="decompressed to more than 4096 bytes"):
+        sec_lookup._read_bounded_response(io.BytesIO(bomb), "gzip", "https://sec.gov/bomb", limit=4096)
+
+    # Normal gzip passes within limit.
+    small = gzip.compress(b'{"ok": true}')
+    assert sec_lookup._read_bounded_response(io.BytesIO(small), "gzip", "https://sec.gov/ok", limit=4096) == b'{"ok": true}'
+
+    # Concurrent cold misses for the same ticker coalesce on the shared bulkhead (1 companyfacts fetch).
+    entered = threading.Event()
+    release = threading.Event()
+    facts_fetches = {"n": 0}
+    lock = threading.Lock()
+    tickers_payload = json.dumps({"0": {"cik_str": 1, "ticker": "SMPL", "title": "SAMPLE CO"}}).encode()
+    facts_payload = json.dumps(sample_company_facts(), default=str).encode()
+
+    def slow_fetch(url: str) -> bytes:
+        if url == sec_lookup.TICKERS_URL:
+            return tickers_payload
+        with lock:
+            facts_fetches["n"] += 1
+        entered.set()
+        release.wait(timeout=5.0)
+        return facts_payload
+
+    results: list[tuple[dict[str, Any], str]] = []
+    errors: list[Exception] = []
+
+    def worker() -> None:
+        try:
+            results.append(sec_lookup.lookup("SMPL", fetch=slow_fetch, live=True, now=NOW))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(exc)
+
+    t1 = threading.Thread(target=worker)
+    t2 = threading.Thread(target=worker)
+    t1.start()
+    assert entered.wait(timeout=2.0)
+    t2.start()
+    time.sleep(0.05)
+    release.set()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+    assert not errors and len(results) == 2
+    assert facts_fetches["n"] == 1
+
+    # Shared bulkhead between sec_lookup and ltm_financials: if bulkhead is busy, both fall back to stale store.
+    monkeypatch.setenv(ltm_financials.LTM_STORE_DIR_ENV, str(sealed.parent / "ltm_store"))
+    ltm_rec, _ = ltm_financials.lookup_ltm("SMPL", fetch=FakeSec(sample_company_facts()), live=True, now=NOW)
+    later = NOW + timedelta(days=3)
+
+    @sec_lookup.contextlib.contextmanager
+    def busy_bulkhead(timeout_s: float = 0.01):
+        raise sec_lookup.LookupUnavailable(sec_lookup.REASON_LIVE_FETCH_BUSY, "busy")
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(sec_lookup, "live_sec_parse_bulkhead", busy_bulkhead)
+    stale_ann, ann_origin = sec_lookup.lookup("SMPL", fetch=FakeSec(sample_company_facts()), live=True, now=later)
+    assert ann_origin == sec_lookup.ORIGIN_STORE and stale_ann["ticker"] == "SMPL"
+    stale_ltm, ltm_origin = ltm_financials.lookup_ltm("SMPL", fetch=FakeSec(sample_company_facts()), live=True, now=later)
+    assert ltm_origin == sec_lookup.ORIGIN_STORE and stale_ltm == ltm_rec

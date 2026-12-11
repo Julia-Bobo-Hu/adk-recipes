@@ -14,7 +14,7 @@ from typing import Any
 
 from google.adk import agents, apps
 
-from scripts import answer_review, market_data as market_data_module, sec_lookup, tools
+from scripts import answer_review, llm_retry, market_data as market_data_module, sec_lookup, tools
 
 # Override with GEMINI_MODEL in .env. Use a Gemini text model that is published in
 # GOOGLE_CLOUD_LOCATION for your project.
@@ -76,7 +76,9 @@ Rules:
 10. Credit rubric scores come only from evaluate_book_filing_deltas. When it reports
     rubric_status "not_scored", say the issuers are not scored and do not score them yourself.
 11. For reported figures of one company or a peer group (revenue, costs, profit, EPS, cash
-    flow, debt, growth, margins) call get_reported_financials. Give each value exactly as
+    flow, debt, growth, margins) call get_reported_financials. For single-year or
+    multi-company screens, pass fiscal_years=1 and fields=[...] with only the line items or
+    metrics the question asks for (up to 20 tickers per call). Give each value exactly as
     returned, say that amounts are in USD millions, and name each fiscal year with its
     period_end. Growth rates, margins and free cash flow come from the tool's computed
     block; never work them out yourself. These figures have no passage to quote: under them
@@ -93,15 +95,19 @@ Rules:
     available here, call the tool and give the nearest reported figures it returns in the
     same answer (for a P/E ratio: diluted EPS and net income of the latest fiscal year). Do
     not answer with a list of what you could provide. A company the tool lists under
-    not_available was not returned: give its reason and no figures for it. Disclosed rate
-    and oil sensitivities exist only for the covered tickers of rule 6.
+    not_available was not returned (including live_fetch_limit_exceeded): disclose every
+    missing ticker and its reason before presenting any ranking or summary, and give no
+    figures for it. Disclosed rate and oil sensitivities exist only for the covered tickers
+    of rule 6.
 13. State nothing about a company from memory. What its business is, why a figure changed,
     an event, a plan or a risk may be stated only when a tool returned it. If the user asks
     for one that no tool returned (for example a description of the business, or the Item 1A
     risk factors), say in one sentence that it is not in the data here, then give what the
-    tools do return on the subject in the same answer: for a question about risks, the
-    Item 7A market-risk disclosures from lookup_statutory_filing_facts. A general
-    explanation of a method, a warning or an accounting term is fine.
+    tools do return on the subject in the same answer: for a question about risks, Item 7A
+    market-risk disclosures, or static disclosed customer/supplier supply-chain links across
+    one or more covered issuers, call lookup_statutory_filing_facts (using tickers=[...] or
+    tickers=['ALL'] and sections=[...] with factor when needed rather than running a shock
+    scenario). A general explanation of a method, a warning or an accounting term is fine.
 14. The Google Sheet. When the user asks to put the scenario model into the Google Sheet,
     call write_scenario_to_sheet, then give the Sheet link, the two cells the user can
     change and the reconciliation result. When the user says they changed the Sheet, or
@@ -219,9 +225,14 @@ def build_root_agent(
         *(tools.LTM_TOOLS if with_ltm else []),
         *(tools.MARKET_DATA_TOOLS if with_market_data else []),
     ]
+    if model is None or isinstance(model, str):
+        resolved_name = model or os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL)
+        resolved_model: Any = llm_retry.make_retrying_gemini(resolved_name)
+    else:
+        resolved_model = model
     return agents.LlmAgent(
         name="fsi_capital_markets_analyst",
-        model=model or os.environ.get("GEMINI_MODEL", DEFAULT_GEMINI_MODEL),
+        model=resolved_model,
         instruction=instruction,
         tools=agent_tools,
         after_agent_callback=callback,

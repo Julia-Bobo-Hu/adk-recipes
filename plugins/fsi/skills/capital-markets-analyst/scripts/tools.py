@@ -15,7 +15,7 @@ import inspect
 import re
 from typing import Any
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from scripts import (
     edgar_xbrl_mcp,
@@ -33,7 +33,10 @@ from scripts import (
 )
 
 WORKBOOK_SHEETS = ["Scenario_Control", "Portfolio_Shock_Model", "Supply_Chain_Graph", "Provenance_Audit"]
-MAX_REPORTED_TICKERS = 6
+MAX_REPORTED_QUERY_TICKERS = 20
+MAX_WORKBOOK_TICKERS = 6
+MAX_LIVE_SEC_FETCHES_PER_CALL = 6
+MAX_REPORTED_TICKERS = MAX_WORKBOOK_TICKERS
 
 
 class BookShockParams(BaseModel):
@@ -54,9 +57,28 @@ class BookShockParams(BaseModel):
 
 
 class TickerLookupParams(BaseModel):
-    """Parameters for a single-issuer disclosure lookup."""
+    """Parameters for a single-issuer or batched bundled disclosure lookup."""
 
-    ticker: str = Field(description="Uppercase stock ticker symbol, e.g. DAL, UAL, BA, JPM, NVDA.")
+    ticker: str = Field(
+        default="",
+        description="Single uppercase stock ticker symbol (e.g. 'DAL', 'UAL', 'BA', 'JPM', 'NVDA'). "
+        "Leave empty when passing tickers.",
+    )
+    tickers: list[str] = Field(
+        default_factory=list,
+        description="Batched list of 1 to 20 covered stock tickers, or ['ALL'] for all covered issuers. "
+        "Leave empty when passing ticker.",
+    )
+    factor: str = Field(
+        default="",
+        description="Optional market-risk factor filter when sensitivities are requested: 'interest_rate' "
+        "or 'commodity_oil'. Leave empty for both.",
+    )
+    sections: list[str] = Field(
+        default_factory=list,
+        description="Optional section projection: any subset of ['xbrl', 'filing', 'sensitivities', "
+        "'supply_chain_links']. Leave empty to return all sections.",
+    )
 
 
 class FilingDeltaParams(BaseModel):
@@ -133,12 +155,28 @@ class ReportedFinancialsParams(BaseModel):
     """Parameters for the reported annual figures of one or more companies."""
 
     tickers: list[str] = Field(
-        description="One to six stock tickers, e.g. ['AAPL'] for one company or ['DAL', 'UAL'] to compare peers."
+        description="One to twenty stock tickers, e.g. ['AAPL'] for one company, ['DAL', 'UAL'] for peers, "
+        "or up to 20 tickers for a universe screen."
     )
-    fiscal_years: int = Field(
-        default=reported_financials.MAX_VIEW_YEARS,
-        description="How many of each company's latest fiscal years to return: 1, 2 or 3.",
+    fiscal_years: int | None = Field(
+        default=None,
+        description="How many of each company's latest fiscal years to return: 1, 2 or 3. "
+        "When omitted, defaults to 3 for 1-6 tickers and 1 for 7-20 tickers.",
     )
+    fields: list[str] = Field(
+        default_factory=list,
+        description="Optional list of reported line items and/or computed metric keys to return "
+        "(e.g. ['revenue', 'net_income', 'net_margin_pct', 'operating_margin_pct', 'free_cash_flow']). "
+        "Always pass only the needed fields for multi-company screens to keep payloads compact; "
+        "leave empty only when all items and metrics are needed.",
+    )
+
+    @field_validator("fiscal_years", mode="before")
+    @classmethod
+    def _reject_bool_fiscal_years(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            return -99
+        return value
 
 
 class ReportedWorkbookParams(BaseModel):
@@ -271,32 +309,92 @@ def run_portfolio_shock_analysis(params: BookShockParams) -> dict[str, Any]:
         return _error("unknown_book", str(exc))
     except ArithmeticError:
         return _error("invalid_input", "rate_bps and oil_pct must be plain decimal numbers, e.g. '25' or '-20'.")
-    return {"status": "ok", **result}
+    out = dict(result)
+    if isinstance(out.get("contagion_graph"), dict):
+        contagion = dict(out["contagion_graph"])
+        contagion.pop("bigquery_gql", None)
+        out["contagion_graph"] = contagion
+    return {"status": "ok", **out}
 
 
 def lookup_statutory_filing_facts(params: TickerLookupParams) -> dict[str, Any]:
-    """Return the XBRL metrics and market-risk disclosure passages held for one ticker.
+    """Return the XBRL metrics, Item 7A market-risk disclosures, and static supply-chain links for one or more covered tickers.
 
-    Returns revenue and long-term debt (USD millions), effective tax rate (fraction),
-    diluted shares (millions), diluted EPS (USD per share) with the XBRL tag and period
-    behind each, the rate and oil disclosure records (status, notes and quoted passages,
-    the first passage being the one a figure comes from),
-    the filing's accession number and URL when the data is filing-sourced, and the source
-    posture of the data. Use it to inspect one issuer before answering. Do not use it to
-    compute a scenario (use run_portfolio_shock_analysis). Returns status="error" with
-    error_code="not_in_coverage" when the ticker is not covered; in that case say so and
+    Accepts either a single ``ticker`` or a batch ``tickers`` (1 to 20 tickers, or ``['ALL']``
+    for the full covered universe), with optional ``factor`` filtering (``'interest_rate'`` or
+    ``'commodity_oil'``) and ``sections`` projection (any subset of ``'xbrl'``, ``'filing'``,
+    ``'sensitivities'``, ``'supply_chain_links'``). Returns revenue and long-term debt (USD
+    millions), effective tax rate (fraction), diluted shares (millions), diluted EPS (USD per
+    share) with the XBRL tag and period behind each, the rate and oil disclosure records (status,
+    notes and quoted passages, the first passage being the one a figure comes from), static
+    disclosed customer/supplier links, the filing's accession number and URL when the data is
+    filing-sourced, and the source posture of the data. Use it to inspect one or more issuers or
+    to audit static Item 7A disclosures and supply-chain relationships across the covered universe
+    without running a shock scenario. Do not use it to compute a scenario (use
+    run_portfolio_shock_analysis). Returns status="error" with error_code="not_in_coverage" when
+    none of the requested tickers are covered, or error_code="invalid_input" for invalid arguments;
     never supply figures from memory.
     """
-    try:
-        fact = edgar_xbrl_mcp.lookup_company_xbrl_and_item7a(params.ticker)
-    except KeyError:
-        covered = sorted(fsi_engine.load_sample_book()["companies"])
+    single = params.ticker.strip().upper()
+    batch = list(dict.fromkeys(str(t).strip().upper() for t in params.tickers if str(t).strip()))
+    factor = params.factor.strip().lower()
+
+    if any(not str(s).strip() for s in params.sections):
+        return _error(
+            "invalid_input",
+            f"Empty section name in sections. Valid sections: {sorted(edgar_xbrl_mcp.VALID_SECTIONS)}.",
+        )
+    sections_set = {str(s).strip().lower() for s in params.sections}
+
+    if not single and not batch:
+        return _error("invalid_input", "Provide either ticker or tickers (1 to 20 tickers, or ['ALL']).")
+    if single and batch:
+        return _error("invalid_input", "Provide either ticker or tickers, not both.")
+    if "ALL" in batch and len(batch) > 1:
+        return _error("invalid_input", "tickers=['ALL'] cannot be combined with specific tickers.")
+    if len(batch) > MAX_REPORTED_QUERY_TICKERS:
+        return _error("invalid_input", f"Give between 1 and {MAX_REPORTED_QUERY_TICKERS} tickers (or ['ALL']).")
+    if factor not in edgar_xbrl_mcp.VALID_FACTORS:
+        return _error(
+            "invalid_input",
+            f"Unknown factor {params.factor!r}. Valid factors: 'interest_rate', 'commodity_oil', or empty.",
+        )
+    if not sections_set <= edgar_xbrl_mcp.VALID_SECTIONS:
+        unknown = sorted(sections_set - edgar_xbrl_mcp.VALID_SECTIONS)
+        return _error(
+            "invalid_input",
+            f"Unknown section(s): {unknown}. Valid sections: {sorted(edgar_xbrl_mcp.VALID_SECTIONS)}.",
+        )
+
+    if single:
+        try:
+            fact = edgar_xbrl_mcp.lookup_single_projected_xbrl_and_item7a(
+                single,
+                factor=factor,
+                sections=sections_set or None,
+            )
+        except KeyError:
+            covered = sorted(fsi_engine.load_sample_book()["companies"])
+            return _error(
+                "not_in_coverage",
+                f"Ticker '{single}' is not in the covered universe.",
+                covered_tickers=covered,
+            )
+        return {"status": "ok", **fact}
+
+    result = edgar_xbrl_mcp.lookup_companies_xbrl_and_item7a(
+        batch,
+        factor=factor,
+        sections=sections_set or None,
+    )
+    if batch != ["ALL"] and len(result["not_in_coverage"]) == len(batch):
         return _error(
             "not_in_coverage",
-            f"Ticker '{params.ticker.strip().upper()}' is not in the covered universe.",
-            covered_tickers=covered,
+            f"None of the requested tickers ({', '.join(result['not_in_coverage'])}) are in the covered universe.",
+            covered_tickers=result["covered_tickers"],
+            not_in_coverage=result["not_in_coverage"],
         )
-    return {"status": "ok", **fact}
+    return {"status": "ok", **result}
 
 
 def evaluate_book_filing_deltas(params: FilingDeltaParams) -> dict[str, Any]:
@@ -420,27 +518,65 @@ def export_formula_workbook(params: WorkbookExportParams) -> dict[str, Any]:
     }
 
 
-def _reported_views(requested: list[str], years: int) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+def _reported_views(
+    requested: list[str],
+    years: int,
+    *,
+    fields: set[str] | None = None,
+    max_live_fetches: int | None = MAX_LIVE_SEC_FETCHES_PER_CALL,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
     """Look each requested company up once. Returns the company views and the companies that could not be returned."""
+    bundle = reported_financials.load_bundle()
+    live_enabled = sec_lookup.live_lookup_enabled()
+    live_attempts = 0
     views: list[dict[str, Any]] = []
     not_available: list[dict[str, str]] = []
     seen: set[str] = set()
     for raw in requested:
         try:
             symbol = sec_lookup.normalise_ticker(raw)
-            if symbol in seen:
-                continue
-            seen.add(symbol)
-            record, origin = sec_lookup.lookup(symbol)
         except sec_lookup.LookupUnavailable as exc:
             not_available.append({"ticker": raw.upper()[:12], "reason": exc.reason, "message": exc.message})
             continue
-        views.append(reported_financials.company_view(record, years=years, origin=origin))
+        if symbol in seen:
+            continue
+        seen.add(symbol)
+
+        capped_this_ticker = (
+            live_enabled and max_live_fetches is not None and live_attempts >= max_live_fetches
+        )
+        allow_live = False if capped_this_ticker else live_enabled
+        try:
+            record, origin = sec_lookup.lookup(symbol, live=allow_live, bundle=bundle)
+        except sec_lookup.LookupUnavailable as exc:
+            if capped_this_ticker and exc.reason == sec_lookup.REASON_LIVE_OFF:
+                not_available.append(
+                    {
+                        "ticker": raw.upper()[:12],
+                        "reason": "live_fetch_limit_exceeded",
+                        "message": (
+                            f"Live SEC lookup cap ({max_live_fetches} uncached issuers per call) exceeded; "
+                            "request remaining uncached tickers in a follow-up call."
+                        ),
+                    }
+                )
+            else:
+                if allow_live and exc.reason not in (
+                    sec_lookup.REASON_INVALID_TICKER,
+                    sec_lookup.REASON_LIVE_OFF,
+                    sec_lookup.REASON_BAD_RECORD,
+                ):
+                    live_attempts += 1
+                not_available.append({"ticker": raw.upper()[:12], "reason": exc.reason, "message": exc.message})
+            continue
+        if origin == sec_lookup.ORIGIN_LIVE:
+            live_attempts += 1
+        views.append(reported_financials.company_view(record, years=years, origin=origin, fields=fields))
     return views, not_available
 
 
 def get_reported_financials(params: ReportedFinancialsParams) -> dict[str, Any]:
-    """Return reported annual figures for one or more companies from SEC XBRL data, with growth and margins computed in Python.
+    """Return reported annual figures for one to twenty companies from SEC XBRL data, with growth and margins computed in Python.
 
     Returns, for each ticker and each of its latest fiscal years: revenue, cost of revenue,
     gross profit, R&D, operating income, interest expense, pre-tax income, income tax, net
@@ -450,25 +586,49 @@ def get_reported_financials(params: ReportedFinancialsParams) -> dict[str, Any]:
     tax rate, each with the accession number of the Form 10-K it was taken from and, under
     tags, its XBRL tag; computed year-over-year changes, growth rates, margins and free
     cash flow; the line items the company does not tag (not_tagged) and the metrics that
-    could not be computed, with the reason (not_computed); and, for two or more tickers, a
-    comparison of each company's latest fiscal year. Use it for any question about
-    reported results, growth, margins, cash flow or debt, for one company or a peer group.
-    Do not use it for market-risk sensitivities (use lookup_statutory_filing_facts or
-    run_portfolio_shock_analysis). It holds no share prices, valuation multiples,
-    consensus estimates, guidance or quarterly figures. A company outside the bundled set
-    is read from SEC EDGAR only when live lookups are switched on; otherwise it is listed
-    under not_available with its reason and no figures. Returns status="error" with
-    error_code="invalid_input" for an empty or oversized ticker list or a fiscal_years
-    value outside 1 to 3, and error_code="not_available" when none of the requested
-    companies could be returned.
+    could not be computed, with the reason (not_computed); and a comparison of each
+    company's latest fiscal year (included for 2-6 tickers or whenever ``fields`` is
+    specified). Pass ``fields`` (e.g. ``['revenue', 'operating_margin_pct']``) and
+    ``fiscal_years=1`` for compact multi-company screens while preserving full XBRL tags and
+    Form 10-K filing provenance. When ``fiscal_years`` is omitted, defaults to 3 for 1-6
+    tickers and 1 for 7-20 tickers. Use it for any question about reported results, growth,
+    margins, cash flow or debt, for one company, a peer group, or up to 20 issuers. Do not
+    use it for market-risk sensitivities (use lookup_statutory_filing_facts or
+    run_portfolio_shock_analysis). It holds no share prices, valuation multiples, consensus
+    estimates, guidance or quarterly figures. A company outside the bundled set is read from
+    SEC EDGAR only when live lookups are switched on (up to 6 uncached live SEC fetches per
+    call); otherwise it is listed under not_available with its reason and no figures.
+    Returns status="error" with error_code="invalid_input" for an empty or oversized ticker
+    list, invalid field keys, or a fiscal_years value outside 1 to 3, and
+    error_code="not_available" when none of the requested companies could be returned.
     """
-    requested = [str(ticker).strip() for ticker in params.tickers if str(ticker).strip()]
-    if not requested or len(requested) > MAX_REPORTED_TICKERS:
-        return _error("invalid_input", f"Give between 1 and {MAX_REPORTED_TICKERS} tickers.")
-    if not 1 <= params.fiscal_years <= reported_financials.MAX_VIEW_YEARS:
+    deduped: list[str] = []
+    seen_raw: set[str] = set()
+    for raw in params.tickers:
+        cleaned = str(raw).strip()
+        if not cleaned:
+            continue
+        key = cleaned.upper().replace(".", "-")
+        if key not in seen_raw:
+            seen_raw.add(key)
+            deduped.append(cleaned)
+    if not deduped or len(deduped) > MAX_REPORTED_QUERY_TICKERS:
+        return _error("invalid_input", f"Give between 1 and {MAX_REPORTED_QUERY_TICKERS} tickers.")
+
+    if params.fiscal_years is None:
+        years = reported_financials.MAX_VIEW_YEARS if len(deduped) <= MAX_WORKBOOK_TICKERS else 1
+    else:
+        years = params.fiscal_years
+    if not 1 <= years <= reported_financials.MAX_VIEW_YEARS:
         return _error("invalid_input", f"fiscal_years must be between 1 and {reported_financials.MAX_VIEW_YEARS}.")
 
-    views, not_available = _reported_views(requested, params.fiscal_years)
+    try:
+        selected_fields = reported_financials.validate_fields(params.fields)
+    except ValueError as exc:
+        return _error("invalid_input", str(exc))
+
+    active_fields = selected_fields or None
+    views, not_available = _reported_views(deduped, years, fields=active_fields)
     if not views:
         return _error(
             "not_available", "None of the requested companies could be returned.", not_available=not_available
@@ -476,14 +636,14 @@ def get_reported_financials(params: ReportedFinancialsParams) -> dict[str, Any]:
     result: dict[str, Any] = {
         "status": "ok",
         "basis": reported_financials.BASIS_NOTE,
-        **reported_financials.legends(),
+        **reported_financials.legends(fields=active_fields),
         "companies": views,
         "not_available": not_available,
     }
-    if len(views) > 1:
+    if len(views) > 1 and (len(deduped) <= MAX_WORKBOOK_TICKERS or bool(selected_fields)):
         result["comparison"] = {
             "note": "Each row is that company's latest fiscal year; fiscal years can end on different dates.",
-            "rows": reported_financials.comparison_rows(views),
+            "rows": reported_financials.comparison_rows(views, fields=active_fields),
         }
     return result
 
@@ -784,8 +944,11 @@ def get_market_move(params: MarketMoveParams) -> dict[str, Any]:
     return {"status": "ok", **result}
 
 
+_OkKeysSpec = list[str] | tuple[list[str], ...]
+_ToolSpec = tuple[Callable[..., dict[str, Any]], type[BaseModel], _OkKeysSpec, dict[str, bool]]
+
 # name -> (function, parameter model, keys always present when status == "ok", MCP annotations)
-_TOOL_SPECS: dict[str, tuple[Callable[..., dict[str, Any]], type[BaseModel], list[str], dict[str, bool]]] = {
+_TOOL_SPECS: dict[str, _ToolSpec] = {
     "run_portfolio_shock_analysis": (
         run_portfolio_shock_analysis,
         BookShockParams,
@@ -795,8 +958,11 @@ _TOOL_SPECS: dict[str, tuple[Callable[..., dict[str, Any]], type[BaseModel], lis
     "lookup_statutory_filing_facts": (
         lookup_statutory_filing_facts,
         TickerLookupParams,
-        ["ticker", "cik", "filing_doc_id", "excerpt_sha256", "source_posture", "xbrl", "sensitivities"],
-        {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True},
+        (
+            ["ticker", "name", "cik", "filing_doc_id", "excerpt_sha256", "source_posture"],
+            ["source_posture", "companies", "not_in_coverage"],
+        ),
+        {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
     ),
     "evaluate_book_filing_deltas": (
         evaluate_book_filing_deltas,
@@ -948,25 +1114,30 @@ _ERROR_SHAPE = {
 
 
 def _definitions(
-    specs: dict[str, tuple[Callable[..., dict[str, Any]], type[BaseModel], list[str], dict[str, bool]]],
+    specs: dict[str, _ToolSpec],
 ) -> dict[str, dict[str, Any]]:
     definitions: dict[str, dict[str, Any]] = {}
-    for name, (func, params_model, ok_keys, annotations) in specs.items():
+    for name, (func, params_model, ok_keys, tool_annotations) in specs.items():
+        ok_groups = ok_keys if isinstance(ok_keys, tuple) else (ok_keys,)
+        ok_branches = [
+            {
+                "type": "object",
+                "properties": {"status": {"const": "ok"}},
+                "required": ["status", *group],
+            }
+            for group in ok_groups
+        ]
         definitions[name] = {
             "name": name,
             "description": inspect.getdoc(func) or "",
             "inputSchema": params_model.model_json_schema(),
             "outputSchema": {
                 "oneOf": [
-                    {
-                        "type": "object",
-                        "properties": {"status": {"const": "ok"}},
-                        "required": ["status", *ok_keys],
-                    },
+                    *ok_branches,
                     _ERROR_SHAPE,
                 ]
             },
-            "annotations": dict(annotations),
+            "annotations": dict(tool_annotations),
         }
     return definitions
 

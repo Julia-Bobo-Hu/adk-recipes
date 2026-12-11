@@ -15,10 +15,10 @@ Fetch and keep companies ahead of time, so the agent can answer about them with 
 from __future__ import annotations
 
 import argparse
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+import contextlib
 from datetime import datetime, timezone
 from decimal import Decimal
-import gzip
 import json
 import os
 from pathlib import Path
@@ -29,6 +29,7 @@ import time
 from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
+import zlib
 
 SKILL_ROOT = Path(__file__).resolve().parent.parent
 if str(SKILL_ROOT) not in sys.path:
@@ -57,6 +58,7 @@ REASON_NO_CONTACT = "sec_contact_missing"
 REASON_UNKNOWN_TICKER = "unknown_ticker"
 REASON_NO_FACTS = "no_form_10k_us_gaap_facts"
 REASON_SEC_UNAVAILABLE = "sec_unavailable"
+REASON_LIVE_FETCH_BUSY = "live_fetch_busy"
 REASON_BAD_RECORD = "stored_record_failed_hash_check"
 
 _TICKER_RE = re.compile(r"^[A-Z][A-Z0-9]{0,5}(?:-[A-Z]{1,2})?$")
@@ -66,6 +68,8 @@ Fetch = Callable[[str], bytes]
 
 _request_lock = threading.Lock()
 _last_request = 0.0
+_LIVE_FETCH_SEMAPHORE = threading.Semaphore(1)
+_DECOMPRESS_CHUNK_BYTES = 65536
 
 
 class LookupUnavailable(Exception):
@@ -113,6 +117,67 @@ def _age_hours(retrieved_at_utc: str, now: datetime) -> float:
     return (now - retrieved).total_seconds() / 3600.0
 
 
+def _read_bounded_response(response: Any, encoding: str, url: str, *, limit: int = MAX_RESPONSE_BYTES) -> bytes:
+    """Read an HTTP response enforcing ``limit`` on both compressed and decompressed bytes."""
+    if encoding.lower() != "gzip":
+        payload = response.read(limit + 1)
+        if len(payload) > limit:
+            raise OSError(f"{url} returned more than {limit} bytes.")
+        return payload
+
+    chunks: list[bytes] = []
+    total_compressed = 0
+    total_decompressed = 0
+    decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+    try:
+        while True:
+            raw = response.read(_DECOMPRESS_CHUNK_BYTES)
+            if not raw:
+                break
+            total_compressed += len(raw)
+            if total_compressed > limit:
+                raise OSError(f"{url} returned more than {limit} bytes.")
+            buf = raw
+            while buf:
+                remaining = limit - total_decompressed
+                piece = decompressor.decompress(buf, remaining + 1)
+                total_decompressed += len(piece)
+                if total_decompressed > limit or decompressor.unconsumed_tail:
+                    raise OSError(f"{url} decompressed to more than {limit} bytes.")
+                if piece:
+                    chunks.append(piece)
+                if decompressor.eof:
+                    buf = decompressor.unused_data
+                    if buf:
+                        decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+                else:
+                    buf = b""
+        tail = decompressor.flush(max(1, limit - total_decompressed + 1))
+        total_decompressed += len(tail)
+        if total_decompressed > limit:
+            raise OSError(f"{url} decompressed to more than {limit} bytes.")
+        if tail:
+            chunks.append(tail)
+    except zlib.error as exc:
+        raise OSError(f"{url} returned invalid gzip data: {exc}") from exc
+    return b"".join(chunks)
+
+
+@contextlib.contextmanager
+def live_sec_parse_bulkhead(timeout_s: float = REQUEST_TIMEOUT_SECONDS) -> Iterator[None]:
+    """Serialize large SEC companyfacts download and JSON parse work to cap peak memory."""
+    acquired = _LIVE_FETCH_SEMAPHORE.acquire(timeout=timeout_s)
+    if not acquired:
+        raise LookupUnavailable(
+            REASON_LIVE_FETCH_BUSY,
+            f"Another live SEC company facts lookup held the parse slot for more than {timeout_s:g}s.",
+        )
+    try:
+        yield
+    finally:
+        _LIVE_FETCH_SEMAPHORE.release()
+
+
 def http_get(url: str) -> bytes:
     """GET one sec.gov URL with the declared contact, no faster than SEC allows.
 
@@ -129,13 +194,10 @@ def http_get(url: str) -> bytes:
         request = Request(url, headers={"User-Agent": user_agent, "Accept-Encoding": "gzip"})
         try:
             with urlopen(request, timeout=REQUEST_TIMEOUT_SECONDS) as response:  # noqa: S310 - fixed sec.gov URLs
-                payload = response.read(MAX_RESPONSE_BYTES + 1)
                 encoding = response.headers.get("Content-Encoding", "")
+                return _read_bounded_response(response, encoding, url, limit=MAX_RESPONSE_BYTES)
         finally:
             _last_request = time.monotonic()
-    if len(payload) > MAX_RESPONSE_BYTES:
-        raise OSError(f"{url} returned more than {MAX_RESPONSE_BYTES} bytes.")
-    return gzip.decompress(payload) if encoding.lower() == "gzip" else payload
 
 
 def _get(fetch: Fetch, url: str, what: str) -> bytes:
@@ -197,12 +259,18 @@ def stored_record(ticker: str) -> dict[str, Any] | None:
         raise LookupUnavailable(REASON_BAD_RECORD, f"The stored record for {ticker} is damaged: {exc}") from exc
 
 
-def fetch_record(ticker: str, fetch: Fetch = http_get, now: datetime | None = None) -> dict[str, Any]:
+def fetch_record(
+    ticker: str,
+    fetch: Fetch = http_get,
+    now: datetime | None = None,
+    *,
+    allow_coalesce: bool = False,
+) -> dict[str, Any]:
     """Read one company from SEC EDGAR, reduce it to a record and store it.
 
     Raises:
         LookupUnavailable: SEC does not list the ticker, has no Form 10-K facts under
-            US GAAP for it, could not be reached, or no contact is declared.
+            US GAAP for it, could not be reached, the parse slot was busy, or no contact is declared.
     """
     moment = now or utc_now()
     symbol = normalise_ticker(ticker)
@@ -210,25 +278,36 @@ def fetch_record(ticker: str, fetch: Fetch = http_get, now: datetime | None = No
     if entry is None:
         raise LookupUnavailable(REASON_UNKNOWN_TICKER, f"{symbol} is not in SEC's list of company tickers.")
     url = reported_financials.COMPANYFACTS_URL.format(cik=entry["cik"])
-    facts = json.loads(_get(fetch, url, f"XBRL company facts for {symbol}"), parse_float=Decimal)
-    try:
-        record = reported_financials.build_record(
-            facts,
-            ticker=symbol,
-            # The name SEC lists against the ticker; entityName in company facts can be a co-registrant.
-            name=entry["name"],
-            cik=entry["cik"],
-            source="SEC EDGAR company facts API",
-            retrieved_at_utc=_iso(moment),
-        )
-    except reported_financials.NoAnnualFacts as exc:
-        raise LookupUnavailable(
-            REASON_NO_FACTS,
-            f"{symbol} has no Form 10-K figures under US GAAP in SEC company facts "
-            "(for example a foreign issuer that files Form 20-F, or a fund).",
-        ) from exc
-    _write_json(store_dir() / f"{symbol}.json", record)
-    return record
+    with live_sec_parse_bulkhead():
+        if allow_coalesce:
+            cached = stored_record(symbol)
+            if cached is not None and _age_hours(cached["retrieved_at_utc"], moment) < RECORD_MAX_AGE_HOURS:
+                return cached
+        raw_bytes: bytes | None = None
+        facts: Any = None
+        try:
+            raw_bytes = _get(fetch, url, f"XBRL company facts for {symbol}")
+            facts = json.loads(raw_bytes, parse_float=Decimal)
+            try:
+                record = reported_financials.build_record(
+                    facts,
+                    ticker=symbol,
+                    # The name SEC lists against the ticker; entityName in company facts can be a co-registrant.
+                    name=entry["name"],
+                    cik=entry["cik"],
+                    source="SEC EDGAR company facts API",
+                    retrieved_at_utc=_iso(moment),
+                )
+            except reported_financials.NoAnnualFacts as exc:
+                raise LookupUnavailable(
+                    REASON_NO_FACTS,
+                    f"{symbol} has no Form 10-K figures under US GAAP in SEC company facts "
+                    "(for example a foreign issuer that files Form 20-F, or a fund).",
+                ) from exc
+        finally:
+            del raw_bytes, facts
+        _write_json(store_dir() / f"{symbol}.json", record)
+        return record
 
 
 def lookup(
@@ -237,6 +316,7 @@ def lookup(
     fetch: Fetch = http_get,
     live: bool | None = None,
     now: datetime | None = None,
+    bundle: dict[str, Any] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Return ``(record, origin)`` for one ticker: bundled, stored, or read from SEC EDGAR.
 
@@ -245,13 +325,18 @@ def lookup(
         fetch: Replaces the HTTP GET, for tests.
         live: Whether SEC EDGAR may be read; defaults to ``live_lookup_enabled()``.
         now: The current time, for tests.
+        bundle: Optional pre-loaded bundle dict to avoid re-reading JSON per ticker.
 
     Raises:
         LookupUnavailable: with one of the ``REASON_*`` codes.
     """
     moment = now or utc_now()
     symbol = normalise_ticker(ticker)
-    bundled = reported_financials.bundled_record(symbol)
+    bundled = (
+        reported_financials.bundled_record(symbol, bundle=bundle)
+        if bundle is not None
+        else reported_financials.bundled_record(symbol)
+    )
     if bundled is not None:
         return bundled, ORIGIN_BUNDLED
     allowed = live_lookup_enabled() if live is None else live
@@ -265,10 +350,10 @@ def lookup(
             f"and {edgar_source.USER_AGENT_ENV}, or fetch it once with scripts/sec_lookup.py.",
         )
     try:
-        return fetch_record(symbol, fetch, moment), ORIGIN_LIVE
+        return fetch_record(symbol, fetch, moment, allow_coalesce=True), ORIGIN_LIVE
     except LookupUnavailable as exc:
-        # An older stored copy, with its retrieval time, is better than nothing when SEC is unreachable.
-        if stored is not None and exc.reason == REASON_SEC_UNAVAILABLE:
+        # An older stored copy, with its retrieval time, is better than nothing when SEC is unreachable or busy.
+        if stored is not None and exc.reason in (REASON_SEC_UNAVAILABLE, REASON_LIVE_FETCH_BUSY):
             return stored, ORIGIN_STORE
         raise
 

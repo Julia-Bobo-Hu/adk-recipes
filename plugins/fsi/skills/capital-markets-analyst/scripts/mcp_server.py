@@ -35,7 +35,7 @@ from mcp.server.mcpserver import MCPServer  # noqa: E402
 from mcp.server.mcpserver.exceptions import ToolError  # noqa: E402
 from pydantic import Field  # noqa: E402
 
-from scripts import ripple_view, tools  # noqa: E402
+from scripts import edgar_xbrl_mcp, fsi_engine, ripple_view, tools  # noqa: E402
 
 SERVER_NAME = "fsi-capital-markets-analyst"
 SERVER_VERSION = "1.0.0"
@@ -416,7 +416,22 @@ def _build_full_suite_server() -> MCPServer:
         Returns an error with not_in_coverage when the ticker is not covered; then say so and supply no
         figure from memory or from a search.
         """
-        return _json_result(tools.lookup_statutory_filing_facts(tools.TickerLookupParams(ticker=ticker)))
+        norm = ticker.strip().upper()
+        try:
+            if not norm:
+                raise KeyError(norm)
+            fact = edgar_xbrl_mcp.lookup_company_xbrl_and_item7a(norm)
+        except KeyError:
+            covered = sorted(fsi_engine.load_sample_book()["companies"])
+            return _json_result(
+                {
+                    "status": "error",
+                    "error_code": "not_in_coverage",
+                    "message": f"Ticker '{norm}' is not in the covered universe.",
+                    "covered_tickers": covered,
+                }
+            )
+        return _json_result({"status": "ok", **fact})
 
     @suite.tool(name="audit_book_10k_deltas", title="Audit YoY Form 10-K filing deltas", annotations=READ_ONLY)
     def audit_book_10k_deltas(

@@ -699,6 +699,31 @@ def test_full_suite_text_is_short_enough_to_be_read_whole() -> None:
     for row in payload["rows"]:
         assert f"- {row['ticker']} ({row['name']}): {row['metric']}." in text and row["change_summary"] in text
 
+
+def test_mcp_lookup_issuer_wire_parity_and_six_ticker_caps_preserved() -> None:
+    """MCP lookup_issuer_10k_facts preserves single-issuer wire shape and MCP reported/Sheet tools stay capped at 6."""
+    suite = mcp_server._build_full_suite_server()
+
+    hit = _wire(asyncio.run(suite.call_tool("lookup_issuer_10k_facts", {"ticker": "nvda"})))
+    assert hit["isError"] is False
+    payload = hit["structuredContent"]
+    assert payload["status"] == "ok" and payload["ticker"] == "NVDA"
+    assert "xbrl" in payload and "sensitivities" in payload and "supply_chain_links" not in payload
+
+    for bad_ticker in ("TSLA", "   "):
+        miss = _wire(asyncio.run(suite.call_tool("lookup_issuer_10k_facts", {"ticker": bad_ticker})))
+        assert miss["isError"] is True
+        err = miss["structuredContent"]
+        assert err["status"] == "error" and err["error_code"] == "not_in_coverage"
+        assert "NVDA" in err["covered_tickers"] and len(err["covered_tickers"]) == 20
+
+    # MCP reported financials remains capped at 6 tickers via _split_tickers.
+    eight = "AAPL,MSFT,NVDA,AMZN,JPM,GE,DAL,UAL"
+    reported = _wire(asyncio.run(suite.call_tool("lookup_3yr_reported_financials", {"tickers_csv": eight, "fiscal_years": 1})))
+    assert reported["isError"] is False
+    assert len(reported["structuredContent"]["companies"]) == 6
+    assert len(mcp_server._split_tickers(eight)) == 6
+
     unknown = _wire(asyncio.run(suite.call_tool("audit_book_10k_deltas", {"book_id": "nope"})))
     assert unknown["isError"] is True and unknown["content"][0]["text"].startswith("unknown_book:")
 

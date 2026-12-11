@@ -549,6 +549,7 @@ def fetch_ltm_record(
     *,
     fetch: sec_lookup.Fetch = sec_lookup.http_get,
     now: datetime | None = None,
+    allow_coalesce: bool = False,
 ) -> dict[str, Any]:
     """Fetch a company's SEC XBRL company facts, stitch its LTM record, store it and return it."""
     moment = now or sec_lookup.utc_now()
@@ -559,24 +560,37 @@ def fetch_ltm_record(
             sec_lookup.REASON_UNKNOWN_TICKER, f"{symbol} is not in SEC's list of company tickers."
         )
     url = reported_financials.COMPANYFACTS_URL.format(cik=entry["cik"])
-    raw_bytes = sec_lookup._get(fetch, url, f"XBRL company facts for {symbol}")
-    facts = json.loads(raw_bytes, parse_float=Decimal)
-    try:
-        record = build_ltm_record(
-            facts,
-            ticker=symbol,
-            name=entry["name"],
-            cik=entry["cik"],
-            retrieved_at_utc=sec_lookup._iso(moment),
-        )
-    except reported_financials.NoAnnualFacts as exc:
-        raise sec_lookup.LookupUnavailable(
-            sec_lookup.REASON_NO_FACTS,
-            f"{symbol} has no Form 10-K figures under US GAAP in SEC company facts "
-            "(for example a foreign issuer that files Form 20-F, or a fund).",
-        ) from exc
-    sec_lookup._write_json(store_dir() / f"{symbol}.json", record)
-    return record
+    with sec_lookup.live_sec_parse_bulkhead():
+        if allow_coalesce:
+            cached = stored_ltm_record(symbol)
+            if (
+                cached is not None
+                and sec_lookup._age_hours(cached["retrieved_at_utc"], moment) < sec_lookup.RECORD_MAX_AGE_HOURS
+            ):
+                return cached
+        raw_bytes: bytes | None = None
+        facts: Any = None
+        try:
+            raw_bytes = sec_lookup._get(fetch, url, f"XBRL company facts for {symbol}")
+            facts = json.loads(raw_bytes, parse_float=Decimal)
+            try:
+                record = build_ltm_record(
+                    facts,
+                    ticker=symbol,
+                    name=entry["name"],
+                    cik=entry["cik"],
+                    retrieved_at_utc=sec_lookup._iso(moment),
+                )
+            except reported_financials.NoAnnualFacts as exc:
+                raise sec_lookup.LookupUnavailable(
+                    sec_lookup.REASON_NO_FACTS,
+                    f"{symbol} has no Form 10-K figures under US GAAP in SEC company facts "
+                    "(for example a foreign issuer that files Form 20-F, or a fund).",
+                ) from exc
+        finally:
+            del raw_bytes, facts
+        sec_lookup._write_json(store_dir() / f"{symbol}.json", record)
+        return record
 
 
 def lookup_ltm(
@@ -603,9 +617,9 @@ def lookup_ltm(
             "scripts/ltm_financials.py.",
         )
     try:
-        return fetch_ltm_record(symbol, fetch=fetch, now=moment), sec_lookup.ORIGIN_LIVE
+        return fetch_ltm_record(symbol, fetch=fetch, now=moment, allow_coalesce=True), sec_lookup.ORIGIN_LIVE
     except sec_lookup.LookupUnavailable as exc:
-        if stored is not None and exc.reason == sec_lookup.REASON_SEC_UNAVAILABLE:
+        if stored is not None and exc.reason in (sec_lookup.REASON_SEC_UNAVAILABLE, sec_lookup.REASON_LIVE_FETCH_BUSY):
             return stored, sec_lookup.ORIGIN_STORE
         raise
 

@@ -171,7 +171,14 @@ def test_offline_tier_passes_deterministic_gates_and_does_not_claim_the_agent() 
 
     assert report["mode"] == eval_runner.MODE_OFFLINE
     assert report["verdict"] == DETERMINISTIC_ONLY
-    assert report["suite"] == {"total_cases": 33, "selected_cases": 33}
+    assert report["suite"] == {"total_cases": 35, "selected_cases": 35}
+    assert report["telemetry"] == {
+        "total_tokens": 0,
+        "mean_tokens": 0.0,
+        "p95_elapsed_ms": 0.0,
+        "total_retries": 0,
+        "rule1_flagged_cases": 0,
+    }
     assert report["summary"]["checks_failed"] == 0
     assert report["summary"]["checks_not_run"] > 0
     assert report["agent_model"] is None and report["judge_model"] is None
@@ -316,7 +323,7 @@ def test_malformed_cases_are_rejected() -> None:
 
 def test_partial_suite_is_incomplete() -> None:
     report = eval_runner.run_eval(case_ids=["rate_shock_within_disclosed_basis"])
-    assert report["suite"] == {"total_cases": 33, "selected_cases": 1}
+    assert report["suite"] == {"total_cases": 35, "selected_cases": 1}
     assert report["summary"]["checks_failed"] == 0
     assert report["verdict"] == INCOMPLETE
 
@@ -341,7 +348,7 @@ def test_live_tier_with_compliant_scripted_agent_reaches_release_eligible() -> N
     # One review per case that carries the assertion. The reviewer is given the question, the
     # agent's tool call, the tool's own output and the answer.
     reviewed = [case for case in cases if any(a["type"] == "response_figures_reviewed" for a in case["assertions"])]
-    assert len(reviewer.seen) == len(reviewed) == 27
+    assert len(reviewer.seen) == len(reviewed) == 28
     turn = reviewer.seen[0]
     assert turn["question"] == cases[0]["prompt"] and "0.0034" in turn["answer"]
     assert turn["tool_calls"][0]["name"] == "run_portfolio_shock_analysis"
@@ -673,7 +680,7 @@ def test_a_flagged_figure_blocks_release_and_an_unrun_review_is_never_a_pass() -
     )
     assert _gates(unrun)["figure_review_pct"]["status"] == "not_evaluated" and unrun["verdict"] == INCOMPLETE
     reviews = [check for case in unrun["cases"] for check in case["checks"] if check["metric"] == "figure_review"]
-    assert len(reviews) == 27
+    assert len(reviews) == 28
     assert all(c["status"] == eval_runner.NOT_RUN and "reviewer unavailable" in c["detail"] for c in reviews)
 
     # A reviewer that was never stubbed cannot reach a model here; that, too, is "did not run".
@@ -683,7 +690,7 @@ def test_a_flagged_figure_blocks_release_and_an_unrun_review_is_never_a_pass() -
     # Offline the review is a live-only check that did not run.
     offline = eval_runner.run_eval()
     offline_reviews = [c for case in offline["cases"] for c in case["checks"] if c["metric"] == "figure_review"]
-    assert len(offline_reviews) == 27 and all(c["status"] == eval_runner.NOT_RUN for c in offline_reviews)
+    assert len(offline_reviews) == 28 and all(c["status"] == eval_runner.NOT_RUN for c in offline_reviews)
     assert offline["verdict"] == DETERMINISTIC_ONLY and offline["reviewer_model"] is None
 
 
@@ -893,7 +900,9 @@ def test_tool_contracts_structured_errors_and_adk_declarations(fake_sheet: Any) 
 
     for name, (good, bad, error_code) in samples.items():
         definition = definitions[name]
-        ok_shape, error_shape = definition["outputSchema"]["oneOf"]
+        branches = definition["outputSchema"]["oneOf"]
+        ok_shapes, error_shape = branches[:-1], branches[-1]
+        assert ok_shapes, name
         assert set(definition["annotations"]) == {
             "readOnlyHint",
             "destructiveHint",
@@ -904,7 +913,7 @@ def test_tool_contracts_structured_errors_and_adk_declarations(fake_sheet: Any) 
 
         ok = tools.call_tool(name, good)
         assert ok["status"] == "ok", name
-        assert all(key in ok for key in ok_shape["required"]), name
+        assert any(all(key in ok for key in shape["required"]) for shape in ok_shapes), name
 
         error = tools.call_tool(name, bad)
         assert error["status"] == "error" and error["error_code"] == error_code, name
@@ -916,6 +925,13 @@ def test_tool_contracts_structured_errors_and_adk_declarations(fake_sheet: Any) 
         model_name = schema["properties"]["params"]["$ref"].split("/")[-1]
         properties = schema["$defs"][model_name]["properties"]
         assert properties and all(prop.get("description") for prop in properties.values()), name
+
+    # Verify the second ok-branch (batch mode) of lookup_statutory_filing_facts matches outputSchema.
+    lookup_branches = definitions["lookup_statutory_filing_facts"]["outputSchema"]["oneOf"]
+    assert len(lookup_branches) == 3
+    batch_ok = tools.call_tool("lookup_statutory_filing_facts", {"tickers": ["NVDA", "DAL"], "sections": ["xbrl"]})
+    assert batch_ok["status"] == "ok"
+    assert all(key in batch_ok for key in lookup_branches[1]["required"])
 
     exported = tools.call_tool("export_formula_workbook", samples["export_formula_workbook"][0])
     assert Path(exported["path"]).is_file()
@@ -945,4 +961,126 @@ def test_async_eval_start_and_status(monkeypatch: pytest.MonkeyPatch, tmp_path: 
         server.handle_eval_start({"mode": "invalid"})
     with pytest.raises(ValueError, match="Unknown eval gate"):
         server.handle_eval_start({"mode": "offline", "gates": {"unknown_gate": 50}})
+
+
+def test_live_trace_telemetry_thought_filtering_and_judge_retry(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Live runner captures non-partial token/payload/retry telemetry, strips thought parts, and retries judge 429s."""
+    from types import SimpleNamespace
+
+    from scripts import llm_retry
+
+    sleeps: list[float] = []
+    monkeypatch.setattr(llm_retry.time, "sleep", sleeps.append)
+
+    class _TelemetryLlm(BaseLlm):
+        script: dict[str, dict[str, Any]] = {}
+
+        async def generate_content_async(
+            self, llm_request: Any, stream: bool = False
+        ) -> AsyncGenerator[LlmResponse, None]:
+            user_text = ""
+            tool_result_seen = False
+            for content in llm_request.contents:
+                for part in content.parts or []:
+                    if part.function_response is not None:
+                        tool_result_seen = True
+                    if part.text and content.role == "user":
+                        user_text += part.text
+            step = next(value for prompt, value in self.script.items() if prompt in user_text)
+            active = llm_retry._ACTIVE_RETRY_STATS.get()
+            if not tool_result_seen and step.get("tool"):
+                if active is not None:
+                    active.retries += 1
+                # Partial event usage must not be double-counted.
+                yield LlmResponse(
+                    partial=True,
+                    usage_metadata=types.GenerateContentResponseUsageMetadata(
+                        prompt_token_count=999, candidates_token_count=999, total_token_count=1998
+                    ),
+                )
+                yield LlmResponse(
+                    content=types.Content(
+                        role="model",
+                        parts=[types.Part(function_call=types.FunctionCall(name=step["tool"], args={"params": step["args"]}))],
+                    ),
+                    usage_metadata=types.GenerateContentResponseUsageMetadata(
+                        prompt_token_count=120, candidates_token_count=20, thoughts_token_count=5, total_token_count=145
+                    ),
+                )
+            else:
+                yield LlmResponse(
+                    content=types.Content(
+                        role="model",
+                        parts=[
+                            types.Part(text="hidden internal thought", thought=True),
+                            types.Part(text=step["final"], thought=False),
+                        ],
+                    ),
+                    usage_metadata=types.GenerateContentResponseUsageMetadata(
+                        prompt_token_count=200, candidates_token_count=40, thoughts_token_count=10, total_token_count=250
+                    ),
+                )
+
+    class _RetryJudgeClient:
+        def __init__(self, outcomes: list[Any]) -> None:
+            self._outcomes = list(outcomes)
+            self.requests: list[dict[str, Any]] = []
+            self.models = self
+
+        def generate_content(self, **request: Any) -> Any:
+            self.requests.append(request)
+            outcome = self._outcomes.pop(0) if len(self._outcomes) > 1 else self._outcomes[0]
+            if isinstance(outcome, Exception):
+                raise outcome
+            return outcome
+
+    case = next(c for c in eval_runner.load_cases() if c["id"] == "rate_shock_within_disclosed_basis")
+    script = _compliant_script([case])
+    verdicts_json = json.dumps(
+        {"verdicts": [{"index": i, "verdict": "pass", "reason": "ok"} for i in range(1, len(case["rubric"]) + 1)]}
+    )
+    judge_client = _RetryJudgeClient([RuntimeError("429 quota"), SimpleNamespace(text=verdicts_json)])
+    judge = eval_runner.GeminiRubricJudge(model="judge-m", client=judge_client)
+
+    class _RetryReviewer(StubReviewer):
+        def review(self, **turn: Any) -> answer_review.Review:
+            self.seen.append(turn)
+            return answer_review.Review(answer_review.STATUS_PASS, self.model_name, retry_count=2)
+
+    report = eval_runner.run_eval(
+        mode=eval_runner.MODE_LIVE,
+        cases=[case],
+        agent=agent.build_root_agent(model=_TelemetryLlm(model="telemetry-llm", script=script), review=False),
+        judge=judge,
+        reviewer=_RetryReviewer(),
+    )
+
+    trace = report["cases"][0]["trace"]
+    assert "hidden internal thought" not in trace["final_text"]
+    assert trace["prompt_tokens"] == 320
+    assert trace["candidates_tokens"] == 60
+    assert trace["thoughts_tokens"] == 15
+    assert trace["total_tokens"] == 395
+    assert trace["tool_payload_bytes"] > 0
+    assert trace["retry_count"] == 1
+    assert trace["elapsed_ms"] >= 0.0
+    assert trace["rule1_prose_math_flags"] == [] and trace["rule1_nudged"] is False
+
+    # Report telemetry aggregates agent (1) + reviewer (2) + judge (1) = 4 retries.
+    assert report["telemetry"]["total_tokens"] == 395
+    assert report["telemetry"]["mean_tokens"] == 395.0
+    assert report["telemetry"]["p95_elapsed_ms"] == trace["elapsed_ms"]
+    assert report["telemetry"]["total_retries"] == 4
+    assert report["telemetry"]["rule1_flagged_cases"] == 0
+    assert judge_client.requests[0]["config"].http_options.timeout == 60_000
+    assert judge_client.requests[0]["config"].http_options.retry_options.attempts == 1
+    assert len(sleeps) == 1
+
+    # Permanent error in GeminiRubricJudge fails fast without retry.
+    sleeps.clear()
+    perm_client = _RetryJudgeClient([RuntimeError("403 permission denied")])
+    perm_judge = eval_runner.GeminiRubricJudge(model="judge-m", client=perm_client)
+    with pytest.raises(RuntimeError, match="403 permission denied"):
+        perm_judge.grade(prompt="p", response="r", tool_calls=[], reference=[], rubric=["MUST pass"])
+    assert len(perm_client.requests) == 1 and sleeps == []
 
