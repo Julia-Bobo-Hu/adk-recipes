@@ -598,6 +598,7 @@ def test_detect_ungrounded_prose_numbers_scales_exclusions_and_rule18() -> None:
         "CIK 0001045810, accession 0001045810-26-000021, 001193125-26-046377), for the 1st and 2nd checks across 12 issuers:\n"
         "Revenue was **$130.5B** (USD 130{,}497 million), operating margin was **62.43%**, tax rate was **19.1%**, "
         "shock was **+150 bps** (**2.5x**), income fell by **$120.5M** (or **($120.5M)**), and leases were **$2.1 billion**.\n"
+        "- $130,497 million in a bullet and binary subtraction ($120.5 \u2212 $130,497) must not parse as negative.\n"
         "https://www.sec.gov/Archives/edgar/data/1045810/000104581026000021/0001045810-26-000021-index.htm"
     )
     assert (

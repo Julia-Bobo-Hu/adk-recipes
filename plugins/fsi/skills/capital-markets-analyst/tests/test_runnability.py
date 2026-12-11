@@ -791,6 +791,21 @@ def test_cleanup_dry_run_default_and_audit_ledger_retention_guard() -> None:
     assert confirmed["status"] == "planned"
     assert confirmed["protected_preserved"] == []
 
+    unconfirmed_exec = cleanup.build_cleanup_plan(
+        project_id="fsi-prod-proj",
+        dry_run=False,
+    )
+    assert unconfirmed_exec["status"] == "refused"
+    assert "CONFIRMATION_REQUIRED" in unconfirmed_exec["reason"]
+
+    confirmed_exec = cleanup.build_cleanup_plan(
+        project_id="fsi-prod-proj",
+        dry_run=False,
+        confirm=True,
+    )
+    assert confirmed_exec["status"] == "ready_to_execute"
+    assert len(confirmed_exec["protected_preserved"]) == 3
+
 
 def test_watcher_lookup_setup_export_and_policy_layout(tmp_path: Path) -> None:
     """Watcher renders, setup DDL is complete, the bundle exports, and the layout obeys policy."""

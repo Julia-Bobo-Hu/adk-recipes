@@ -174,7 +174,7 @@ _PROSE_TOKEN_RE = re.compile(
     r"|"
     r"(?<![A-Za-z0-9_.])"
     r"(?:"
-    r"(?P<sign_pre>[+-])?\s*(?P<curr_pre>\$|USD\s+)(?P<sign_mid>[+-])?"
+    r"(?P<sign_pre>[+-])?(?P<curr_pre>\$|USD\s+)(?P<sign_mid>[+-])?"
     r"|"
     r"(?P<sign_bare>[+-])?"
     r")"

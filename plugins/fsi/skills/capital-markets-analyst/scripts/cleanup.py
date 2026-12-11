@@ -22,10 +22,11 @@ def build_cleanup_plan(
     staging_bucket: str = "",
     audit_bucket: str = "",
     dry_run: bool = True,
+    confirm: bool = False,
     include_records: bool = False,
     confirm_project: str = "",
 ) -> dict[str, Any]:
-    """Compute a safe teardown plan enforcing retention guards on audit ledgers."""
+    """Compute a safe teardown plan enforcing confirmation and retention guards on audit ledgers."""
     if include_records and confirm_project.strip() != project_id.strip():
         return {
             "status": "refused",
@@ -37,6 +38,23 @@ def build_cleanup_plan(
             ),
             "protected_preserved": list(PROTECTED_BQ_TABLES)
             + ([audit_bucket] if audit_bucket else []),
+            "actions": [],
+        }
+
+    if not dry_run and not (
+        confirm or confirm_project.strip() == project_id.strip()
+    ):
+        return {
+            "status": "refused",
+            "dry_run": dry_run,
+            "reason": (
+                "CONFIRMATION_REQUIRED: Running cleanup with --execute requires explicit "
+                f"--confirm (or --confirm-project={project_id!r}). Run --dry-run to preview."
+            ),
+            "protected_preserved": [
+                f"{project_id}.{dataset_id}.{t}" for t in PROTECTED_BQ_TABLES
+            ]
+            + ([f"gs://{audit_bucket}"] if audit_bucket else []),
             "actions": [],
         }
 
@@ -125,6 +143,7 @@ def main() -> None:
         "--dry-run", dest="dry_run", action="store_true", default=True
     )
     mode.add_argument("--execute", dest="dry_run", action="store_false")
+    parser.add_argument("--confirm", action="store_true", default=False)
     parser.add_argument("--include-records", action="store_true", default=False)
     parser.add_argument("--confirm-project", default="")
     args = parser.parse_args()
@@ -135,6 +154,7 @@ def main() -> None:
         staging_bucket=args.staging_bucket,
         audit_bucket=args.audit_bucket,
         dry_run=args.dry_run,
+        confirm=args.confirm,
         include_records=args.include_records,
         confirm_project=args.confirm_project,
     )
